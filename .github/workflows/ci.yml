@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with: { fetch-depth: 0 }
+      # 签名自更新校验 main 目标提交，未签名提交进 main 会让
+      # UPDATE_REQUIRE_SIGNED 安装静默断更。仅 push main 时门禁：
+      # PR 合并提交天生未签名。allowed-signers 取自仓库树，这是纪律
+      # 门禁不是信任根。v0.0.0 尚无签名钥匙与 allowed-signers 文件，
+      # 文件不存在时跳过并警告；首个签名版本起自动生效。
+      - name: maintainer signature on main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          if [[ -f docs/maintainer-allowed-signers ]]; then
+            git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-commit HEAD
+          else
+            echo "::warning::docs/maintainer-allowed-signers 不存在，签名门禁未启用（v0.0.0 占位）"
+          fi
+      # 固定 ShellCheck 版本，避免 runner 预装版本漂移导致告警口径变化。
+      # 下载后先校验固定 sha256 再解压执行（第十四轮低危）：
+      # ShellCheck 官方 release 未随附校验和文件，此值经两个
+      # 独立来源交叉核对（Pants 的 shellcheck known_versions
+      # 固定清单、kas 项目 CI 的 SHELLCHECK_SHA256 固定值，
+      # 均为 v0.10.0 linux_x86_64 压缩包）；升级版本时须
+      # 同步更新并重新交叉核对，不得只改版本号。校验失败
+      # 直接红，不执行未核实二进制。
+      - name: shellcheck
+        run: |
+          ver=v0.10.0
+          sha256=6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
+          curl -fsSL --proto '=https' --tlsv1.2 \
+            -o "/tmp/shellcheck-${ver}.linux.x86_64.tar.xz" \
+            "https://github.com/koalaman/shellcheck/releases/download/${ver}/shellcheck-${ver}.linux.x86_64.tar.xz"
+          printf '%s  %s\n' "$sha256" "/tmp/shellcheck-${ver}.linux.x86_64.tar.xz" | sha256sum -c -
+          tar -xJf "/tmp/shellcheck-${ver}.linux.x86_64.tar.xz" \
+            --strip-components=1 -C /tmp "shellcheck-${ver}/shellcheck"
+          /tmp/shellcheck --version
+          /tmp/shellcheck -x --source-path=scripts --severity=warning \
+            run.sh scripts/tsm-manager.sh scripts/tsm-common.sh scripts/lib/*.sh tests/*.sh
+      - name: tests
+        run: bash tests/check.sh
