@@ -1422,7 +1422,9 @@ check "第八轮4 未锁 nft 缺失 unlock 拒绝成功" 1 "$rc"
 mkdir -p "$TSM_STATE/userhome"
 printf 'user-secret\n' >"$TSM_STATE/userhome/x.lock"
 printf 'important\n' >"$TSM_STATE/userhome/important"
-chown -R nobody:nogroup "$TSM_STATE/userhome" 2>/dev/null || chown -R nobody "$TSM_STATE/userhome"
+if ((EUID == 0)); then
+  chown -R nobody:nogroup "$TSM_STATE/userhome" 2>/dev/null || chown -R nobody "$TSM_STATE/userhome"
+fi
 ln -sfn "$TSM_STATE/userhome/important" "$TSM_STATE/guard-link"
 orig_state=$TSM_STATE
 out_text=$(
