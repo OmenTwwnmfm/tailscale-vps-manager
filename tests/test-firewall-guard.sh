@@ -2253,6 +2253,7 @@ printf '[Service]\nPrivateTmp=yes\nProtectHome=yes\n' >"$TSM_STATE/r12-safe.conf
 r12_safe_conf=$TSM_STATE/r12-safe.conf
 rc=0
 (
+  tsm_test_mode() { return 0; }
   TSM_STATE=/var/lib/tailscale-vps-manager
   TSM_SCRIPTS_DIR=/opt/tailscale-vps-manager/scripts
   TSM_CONF=/etc/tailscale-vps-manager/tvm.conf
@@ -2291,6 +2292,8 @@ check "第十二轮3 续行不冒充新键" 0 "$rc"
 rm -rf "$TSM_STATE/systemd/service.d"
 
 # --- 第十二轮中危 4/5：start_timer poison 降级与 nohup 真武装 ---
+printf '0::/user.slice/user-%s.slice/session-3.scope\n' "$EUID" >"$TSM_STATE/session-cgroup"
+_tsm_guard_self_cgroup_file() { printf '%s' "$TSM_STATE/session-cgroup"; }
 cat >"$TSM_STATE/bin/systemd-run" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >>"$TSM_STATE/systemd-run.log"
