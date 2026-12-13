@@ -371,6 +371,51 @@ _tsm_guard_exec_file_trusted() { # 路径
   [[ $mode =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 8#002) == 0 ))
 }
 
+_tsm_guard_exec_system_file_trusted() {
+  local path=$1 remaining resolved=/ component target owner mode links=0
+  [[ $path == /* && $path != *[[:cntrl:]]* ]] || return 1
+  if [[ ! -L $path ]]; then
+    _tsm_guard_exec_file_trusted "$path"
+    return $?
+  fi
+  remaining=${path#/}
+  read -r owner mode <<<"$(stat -c '%u %a' -- / 2>/dev/null)" || return 1
+  [[ $owner == 0 && $mode =~ ^[0-7]{3,4}$ ]] &&
+    (( (8#$mode & 8#022) == 0 )) || return 1
+  while [[ -n $remaining ]]; do
+    component=${remaining%%/*}
+    if [[ $remaining == */* ]]; then
+      remaining=${remaining#*/}
+    else
+      remaining=''
+    fi
+    case $component in
+      ''|.) continue ;;
+      ..) resolved=${resolved%/*}; resolved=${resolved:-/}; continue ;;
+    esac
+    path=${resolved%/}/$component
+    if [[ -L $path ]]; then
+      links=$((links + 1))
+      ((links <= 40)) || return 1
+      [[ $(stat -c '%u' -- "$path" 2>/dev/null) == 0 ]] || return 1
+      target=$(readlink -- "$path") || return 1
+      [[ -n $target && $target != *[[:cntrl:]]* ]] || return 1
+      if [[ $target == /* ]]; then
+        resolved=/
+        target=${target#/}
+      fi
+      remaining=$target${remaining:+/$remaining}
+      continue
+    fi
+    read -r owner mode <<<"$(stat -c '%u %a' -- "$path" 2>/dev/null)" || return 1
+    [[ $owner == 0 && $mode =~ ^[0-7]{3,4}$ ]] &&
+      (( (8#$mode & 8#022) == 0 )) || return 1
+    [[ -z $remaining || -d $path ]] || return 1
+    resolved=$path
+  done
+  _tsm_guard_exec_file_trusted "$resolved"
+}
+
 # 预检失败明确报错并返回 1，调用方拒绝武装/拒绝判定就位，
 # 不降级成无计时锁网。manager 脚本虽经 bash 调用，仍要求
 # 可执行位：安装形态本应带 +x，丢了执行位说明安装已损坏，
@@ -384,14 +429,14 @@ _tsm_guard_exec_precheck() {
   env_path=$(_tsm_guard_exec_env_path)
   manager=$TSM_SCRIPTS_DIR/tvm-manager.sh
   if [[ ! -f $env_path || ! -x $env_path ]] ||
-     ! _tsm_guard_exec_file_trusted "$env_path"; then
+     ! _tsm_guard_exec_system_file_trusted "$env_path"; then
     printf '错误：ExecStart 预检失败：%s 不存在、不可执行或未通过属主/mode/符号链接信任检查，拒绝武装回滚计时/判定开机 unit 就位（假绿防护）。请修复 coreutils env 后重试。\n' \
       "$env_path" >&2
     return 1
   fi
   if ! bash_path=$(_tsm_guard_exec_bash_path) ||
      [[ ! -f $bash_path || ! -x $bash_path ]] ||
-     ! _tsm_guard_exec_file_trusted "$bash_path"; then
+     ! _tsm_guard_exec_system_file_trusted "$bash_path"; then
     printf '错误：ExecStart 预检失败：钉死 PATH（/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin）内首个 bash 不存在、不可执行或未通过属主/mode/符号链接信任检查，拒绝武装回滚计时/判定开机 unit 就位（假绿防护）。请修复 bash 安装后重试。\n' >&2
     return 1
   fi

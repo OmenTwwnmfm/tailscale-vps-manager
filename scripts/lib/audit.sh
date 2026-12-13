@@ -467,9 +467,7 @@ _tsm_ipt_save_crosscheck() {
 _tsm_ipt_save_collect() {
   local save_bin=$1-save
   tsm_have "$save_bin" || return 1
-  # -w 5 锁等待与 -S 采集一致（第十轮低危）：并发改规则时等锁，
-  # 不因 xtables 锁冲突把交叉校验误判为无法判定。
-  tsm_timeout 15 "$save_bin" -w 5 -t "$2" -c 2>/dev/null
+  tsm_timeout 15 "$save_bin" -t "$2" -c 2>/dev/null
 }
 
 # --- nft 第二数据源交叉校验（第十轮 2 + 第十一轮 H1 内容级）---
@@ -1164,6 +1162,13 @@ def json_rule_token(expr):
         kind, obj = next(iter(item.items()))
         if kind == "match" and isinstance(obj, dict):
             left, right, op = obj.get("left"), obj.get("right"), obj.get("op", "==")
+            if op == "in" and isinstance(left, dict) and \
+                    left.get("ct") == {"key": "state"} and \
+                    isinstance(right, list) and right and all(
+                        isinstance(state, str) and state in (
+                            "invalid", "established", "related", "new",
+                            "untracked") for state in right):
+                op = "=="
             pre = "!" if op == "!=" else ("" if op == "==" else str(op))
             captured = False
             if isinstance(left, dict) and "concat" in left:
@@ -4236,8 +4241,8 @@ _tsm_nft_input_rule_ok() {
   local types=""
   if [[ $rule =~ ^meta\ l4proto\ ipv6-icmp\ icmpv6\ type\ (.+)\ accept$ ]]; then
     types=${BASH_REMATCH[1]}
-  elif [[ $rule =~ ^ip6\ saddr\ fe80::/10\ meta\ l4proto\ ipv6-icmp\ icmpv6\ type\ (.+)\ accept$ ]]; then
-    types=${BASH_REMATCH[1]}
+  elif [[ $rule =~ ^ip6\ saddr\ fe80::/10\ (meta\ l4proto\ ipv6-icmp\ )?icmpv6\ type\ (.+)\ accept$ ]]; then
+    types=${BASH_REMATCH[2]}
   elif [[ $rule =~ ^icmpv6\ type\ (.+)\ accept$ ]]; then
     types=${BASH_REMATCH[1]}
   else

@@ -299,8 +299,8 @@ BEGIN { depth = 0; chain = ""; bad = 0; seen_in = 0; seen_fwd = 0; ts_in = 0; ts
       if (line == "iifname \"tailscale0\" accept" || line == "iifname tailscale0 accept") { ts_in++; next }
       if (line == "udp sport 67 udp dport 68 accept") next;
       if (line == "udp sport 547 udp dport 546 accept") next;
-      if (line ~ /^meta l4proto ipv6-icmp icmpv6 type (\{ [a-z, -]+ \}|[a-z-]+) accept$/ && icmp6_ok(line)) next;
-      if (line ~ /^ip6 saddr fe80::\/10 meta l4proto ipv6-icmp icmpv6 type (\{ [a-z, -]+ \}|[a-z-]+) accept$/ && icmp6_ok(line)) next;
+      if (line ~ /^(meta l4proto ipv6-icmp )?icmpv6 type (\{ [a-z, -]+ \}|[a-z-]+) accept$/ && icmp6_ok(line)) next;
+      if (line ~ /^ip6 saddr fe80::\/10 (meta l4proto ipv6-icmp )?icmpv6 type (\{ [a-z, -]+ \}|[a-z-]+) accept$/ && icmp6_ok(line)) next;
       bad = 1; next;
     }
     if (chain == "forward") {

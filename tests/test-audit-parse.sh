@@ -492,6 +492,15 @@ rc=0; printf '%s\n' "${nft_hold_good//priority filter - 20/priority -20}" | tsm_
 check "第八轮 hold -y 形态 priority -20 可复用" 0 "$rc"
 rc=0; printf '%s\n' "${nft_hold_good//priority filter - 20/priority filter - 10}" | tsm_nft_hold_valid || rc=$?
 check "第八轮 hold priority 异常拒绝复用" 1 "$rc"
+nft_hold_canonical=${nft_hold_good/udp sport 547 udp dport 546 accept/$'icmpv6 type packet-too-big accept\n\t\tip6 saddr fe80::/10 icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept'}
+rc=0; printf '%s\n' "$nft_hold_canonical" | tsm_nft_hold_valid || rc=$?
+check "nft hold 接受内核省略冗余协议条件的输出" 0 "$rc"
+rc=0; printf '%s\n' "${nft_hold_canonical/nd-router-advert/echo-request}" | tsm_nft_hold_valid || rc=$?
+check "nft hold 简化输出仍拒绝非白名单 ICMPv6 类型" 1 "$rc"
+rc=0; _tsm_nft_input_rule_ok 'ip6 saddr fe80::/10 icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept' || rc=$?
+check "nft input 接受内核省略冗余协议条件的输出" 0 "$rc"
+rc=0; _tsm_nft_input_rule_ok 'ip6 saddr fe80::/10 icmpv6 type echo-request accept' || rc=$?
+check "nft input 简化输出仍拒绝非白名单 ICMPv6 类型" 1 "$rc"
 
 # --- 第八轮低危：nft 审计校验 priority（真实渲染 filter - 10 / -y 形态 -10）---
 nft_expanded=$(printf '%b\n' "$nft_locked")
@@ -1042,12 +1051,28 @@ export TSM_FW_SNAPSHOT=$saved_snapshot
 tsm_have() { command -v "$1" >/dev/null 2>&1; }
 tsm_ipv6_enabled() { [[ -e /proc/net/if_inet6 ]]; }
 
-# --- 第十轮 2/3/低危：nft JSON 第二数据源、goto 贯通、save -w ---
+# --- 第十轮 2/3/低危：nft JSON 第二数据源、goto 贯通、save 参数 ---
 # 合法 nft 文本（真实渲染 priority filter - 10）与 JSON 一致
 nft_legit_text=$(printf '%s\n' "${nft_expanded//priority -10/priority filter - 10}")
 nft_legit_json='{"nftables":[{"table":{"family":"inet","name":"tsm","handle":1}},{"chain":{"family":"inet","table":"tsm","name":"input","handle":1,"type":"filter","hook":"input","prio":-10,"policy":"drop"}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":2,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"lo"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":3,"expr":[{"match":{"op":"==","left":{"ct":{"key":"state"}},"right":{"set":["established","related"]}}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":4,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"tailscale0"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":5,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"sport"}},"right":67}},{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"dport"}},"right":68}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":6,"expr":[{"match":{"op":"==","left":{"meta":{"key":"l4proto"}},"right":"ipv6-icmp"}},{"match":{"op":"==","left":{"payload":{"protocol":"icmpv6","field":"type"}},"right":{"set":["destination-unreachable","packet-too-big"]}}},{"accept":null}]}},{"chain":{"family":"inet","table":"tsm","name":"forward","handle":2,"type":"filter","hook":"forward","prio":-10,"policy":"accept"}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":7,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"lo"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":8,"expr":[{"match":{"op":"==","left":{"ct":{"key":"state"}},"right":{"set":["established","related"]}}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":9,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"tailscale0"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":10,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"docker0"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":11,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"br-*"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":12,"expr":[{"drop":null}]}}]}'
 rc=0; _tsm_nft_json_crosscheck "$nft_legit_text" "$nft_legit_json" >/dev/null || rc=$?
 check "第十轮2 nft 合法文本 JSON 一致" 0 "$rc"
+nft_state_in_json=$(printf '%s' "$nft_legit_json" | python3 -c '
+import json,sys
+data=json.load(sys.stdin)
+for entry in data["nftables"]:
+    for expression in entry.get("rule", {}).get("expr", []):
+        match=expression.get("match", {})
+        if match.get("left") == {"ct": {"key": "state"}}:
+            match["op"]="in"
+            match["right"]=match["right"]["set"]
+print(json.dumps(data))')
+rc=0; _tsm_nft_json_crosscheck "$nft_legit_text" "$nft_state_in_json" >/dev/null || rc=$?
+check "nft 1.1.6 ct state in 数组与文本一致" 0 "$rc"
+rc=0; _tsm_nft_json_crosscheck "$nft_legit_text" "${nft_state_in_json//related/new}" >/dev/null || rc=$?
+check "nft ct state in 数组改变状态仍检出" 1 "$rc"
+rc=0; _tsm_nft_json_crosscheck "$nft_legit_text" "${nft_state_in_json//\"in\"/\"!=\"}" >/dev/null || rc=$?
+check "nft ct state 否定运算符不与 in 混同" 1 "$rc"
 
 # 第十一轮 H1：计数配平伪造——真实 JSON input 第 4 条是 eth0
 # accept，文本同位置是白名单 udp 规则，逐链规则数完全配平，
@@ -1222,7 +1247,7 @@ unset FAKE_SAVE_FILE
 printf '%s\n' "$empty_retained" >"$FAKE_FULL_FILE"
 rc=0; tsm_fw_foreign_goto_present iptables >/dev/null 2>&1 || rc=$?
 check "第十轮3 无 goto 检测不误报" 1 "$rc"
-# save 采集带 -w 5 锁等待
+# save 采集不使用仅 iptables 主程序支持的 -w 参数
 cat >"$TSM_STATE/bin/iptables-save" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >"$TSM_STATE/save.args"
@@ -1230,7 +1255,7 @@ printf '*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n'
 EOF
 chmod +x "$TSM_STATE/bin/iptables-save"
 _tsm_ipt_save_collect iptables filter >/dev/null
-check "第十轮低危 save 采集带 -w 5" "-w 5 -t filter -c" "$(cat "$TSM_STATE/save.args")"
+check "save 采集仅使用受支持的表名与计数参数" "-t filter -c" "$(cat "$TSM_STATE/save.args")"
 PATH=$saved_path
 export TSM_FW_SNAPSHOT=$saved_snapshot
 tsm_have() { command -v "$1" >/dev/null 2>&1; }

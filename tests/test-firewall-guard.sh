@@ -69,6 +69,19 @@ check_not_contains() {
   if [[ $3 != *"$2"* ]]; then echo "ok - $1"; else echo "FAIL - $1: 不应包含[$2]"; fail=1; fi
 }
 
+rc=0; _tsm_guard_exec_system_file_trusted /usr/bin/env || rc=$?
+check "系统 env 的受信任链接链可用于回滚" 0 "$rc"
+rc=0; _tsm_guard_exec_system_file_trusted "$(_tsm_guard_exec_bash_path)" || rc=$?
+check "固定 PATH 的 bash 通过系统程序信任检查" 0 "$rc"
+ln -s /usr/bin/env "$TSM_STATE/env-link"
+rc=0; _tsm_guard_exec_system_file_trusted "$TSM_STATE/env-link" || rc=$?
+check "临时目录中的 env 链接拒绝" 1 "$rc"
+rc=0; _tsm_guard_exec_file_trusted "$TSM_STATE/env-link" || rc=$?
+check "manager 文件信任仍拒绝符号链接" 1 "$rc"
+rc=0; _tsm_guard_exec_system_file_trusted usr/bin/env || rc=$?
+check "系统程序信任拒绝相对路径" 1 "$rc"
+rm -f "$TSM_STATE/env-link"
+
 # --- 规则计划：终结 DROP / FORWARD / 附带流量 ---
 plan_ipt=$(tsm_fw_plan iptables)
 check_contains "iptables 默认 DROP" "iptables -w 5 -P INPUT DROP" "$plan_ipt"
