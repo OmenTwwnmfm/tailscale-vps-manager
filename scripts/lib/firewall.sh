@@ -12,7 +12,7 @@
 #   Docker 发布端口（DNAT+FORWARD）公网不可达。
 # - 恢复只撤销本项目改动（删自有链与跳转、恢复 INPUT 策略），
 #   不全量覆盖，锁网期间他人新增规则（fail2ban/Docker/vhm）保留。
-# 由 tsm-common.sh 加载。
+# 由 tvm-common.sh 加载。
 
 # tsm_fw_backend -> iptables|nftables|none
 tsm_fw_backend() {
@@ -108,7 +108,7 @@ tsm_fw_plan() {
       if tsm_have ip6tables; then
         _tsm_fw_plan_ipt_family ip6tables
       elif tsm_ipv6_enabled; then
-        echo '# 警告：本机启用了 IPv6 但无 ip6tables，IPv6 入站无法锁定，tsm lock 将拒绝执行。'
+        echo '# 警告：本机启用了 IPv6 但无 ip6tables，IPv6 入站无法锁定，tvm lock 将拒绝执行。'
       fi
       ;;
     nftables)
@@ -1015,7 +1015,7 @@ _tsm_fw_snapshot_generate() {
         if [[ -n $residual ]]; then
           printf '错误：%s 存在残留的 TSM 链/跳转，拒绝锁网：\n%s\n' \
             "$ipt" "$(tsm_strip_ctrl "$residual")" >&2
-          printf '这通常是上次锁网崩溃/手工清理不净的残留。请先 tsm unlock，或经救援控制台核查后手动删除 TSM-LOCK/TSM-FWD 跳转与链，再重试。\n' >&2
+          printf '这通常是上次锁网崩溃/手工清理不净的残留。请先 tvm unlock，或经救援控制台核查后手动删除 TSM-LOCK/TSM-FWD 跳转与链，再重试。\n' >&2
           return 1
         fi
         policy=$(printf '%s\n' "$input_rules" | awk '$1=="-P"{print $3}')
@@ -1073,7 +1073,7 @@ _tsm_fw_snapshot_generate() {
       # 拒绝锁网，绝不 flush/整表删除他人同名表。
       if grep -Eq '^table inet (tsm|tsmhold) ' <<<"$ruleset"; then
         printf '错误：nft 已存在 table inet tsm/tsmhold（残留锁定或他人同名表），拒绝锁网。\n' >&2
-        printf '请先 tsm unlock 清理残留；若是他人表，请改名或经救援控制台核查后再试。\n' >&2
+        printf '请先 tvm unlock 清理残留；若是他人表，请改名或经救援控制台核查后再试。\n' >&2
         return 1
       fi
       echo '# --- nft list ruleset ---'

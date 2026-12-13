@@ -4,7 +4,7 @@
 # 默认开、信任文件在源码树外、确认前后验两次、切换点锚定。
 # v0.0.0 尚无正式签名钥匙与切换点：明确标注未启用，绝不假装已签名。
 # 维护者生成钥匙并发布首个签名版本后，按 docs/维护者签名.md 填入切换点。
-# 由 tsm-common.sh 加载。
+# 由 tvm-common.sh 加载。
 
 TSM_OFFICIAL_REPO=OmenTwwnmfm/tailscale-vps-manager
 # 切换点：首个签名提交的完整哈希。为空 = 签名更新未启用（v0.0.0 现状）。

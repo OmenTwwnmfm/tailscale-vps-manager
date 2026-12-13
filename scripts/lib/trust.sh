@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # 受信任加载：路径必须为 root 所有、不可被他人写入、不是符号链接。
-# 由 tsm-common.sh 加载，不要单独执行。
+# 由 tvm-common.sh 加载，不要单独执行。
 # 测试模式（tsm_test_mode，状态目录须在临时目录下）时允许当前用户
 # 所有的路径（隔离测试用）；生产路径下测试模式被忽略。
 

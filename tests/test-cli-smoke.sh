@@ -16,21 +16,25 @@ check() {
   if [[ $2 == "$3" ]]; then echo "ok - $1"; else echo "FAIL - $1: 期望[$2] 实际[$3]"; fail=1; fi
 }
 
-out=$(bash scripts/tsm-manager.sh version)
+out=$(bash scripts/tvm-manager.sh version)
 check "version" "tailscale-vps-manager 0.0.0" "$out"
 
-if bash scripts/tsm-manager.sh help >/dev/null; then echo "ok - help"; else echo "FAIL - help"; fail=1; fi
+out=$(bash scripts/tvm-manager.sh help)
+case $out in
+  *"用法：tvm [子命令]"*) echo "ok - help 使用 tvm 快捷命令" ;;
+  *) echo "FAIL - help 使用 tvm 快捷命令"; fail=1 ;;
+esac
 
-rc=0; bash scripts/tsm-manager.sh bogus-cmd >/dev/null 2>&1 || rc=$?
+rc=0; bash scripts/tvm-manager.sh bogus-cmd >/dev/null 2>&1 || rc=$?
 check "未知命令退出码" 64 "$rc"
 
-out=$(bash scripts/tsm-manager.sh lock --dry-run)
+out=$(bash scripts/tvm-manager.sh lock --dry-run)
 case $out in
   *"INPUT DROP"*) echo "ok - lock dry-run" ;;
   *) echo "FAIL - lock dry-run"; fail=1 ;;
 esac
 
-out=$(bash scripts/tsm-manager.sh unlock --dry-run)
+out=$(bash scripts/tvm-manager.sh unlock --dry-run)
 case $out in
   *dry-run*) echo "ok - unlock dry-run" ;;
   *) echo "FAIL - unlock dry-run"; fail=1 ;;
@@ -40,19 +44,19 @@ esac
 # 不许崩溃（64/127 等）也不许无输出。
 for sub in tailscale tunnel update webdav vhm; do
   rc=0
-  out=$(bash scripts/tsm-manager.sh "$sub" 2>&1) || rc=$?
+  out=$(bash scripts/tvm-manager.sh "$sub" 2>&1) || rc=$?
   if [[ -n $out ]] && ((rc <= 2)); then
     echo "ok - $sub 子命令输出与退出码 (rc=$rc)"
   else
     echo "FAIL - $sub 子命令 rc=$rc out=[$out]"; fail=1
   fi
 done
-out=$(bash scripts/tsm-manager.sh update 2>&1 || true)
+out=$(bash scripts/tvm-manager.sh update 2>&1 || true)
 case $out in
   *未启用*) echo "ok - update 明说未启用" ;;
   *) echo "FAIL - update 明说未启用"; fail=1 ;;
 esac
-out=$(bash scripts/tsm-manager.sh lock --dry-run)
+out=$(bash scripts/tvm-manager.sh lock --dry-run)
 case $out in
   *"TSM-LOCK -j DROP"*"DOCKER-USER"*) echo "ok - lock dry-run 含终结 DROP 与转发锁定" ;;
   *) echo "FAIL - lock dry-run 含终结 DROP 与转发锁定"; fail=1 ;;
@@ -99,20 +103,20 @@ EOF
 printf 'backend=iptables\ndeadline_epoch=1\ntimer_pid=0\ntimer_kind=\nstatus=pending\n' >"$TSM_GUARD_STATE"
 printf 'TSM_GUARD_TIMEOUT=abc\n' >"$TSM_CONF"
 rc=0
-out=$(TSM_FW_EXEC="$TSM_STATE/fake-exec" bash scripts/tsm-manager.sh _guard-bootcheck 2>&1) || rc=$?
+out=$(TSM_FW_EXEC="$TSM_STATE/fake-exec" bash scripts/tvm-manager.sh _guard-bootcheck 2>&1) || rc=$?
 check "H3 配置非法 bootcheck 仍回滚 rc" 0 "$rc"
 check "H3 配置非法 bootcheck 后 rolled-back" "rolled-back" "$(awk -F= '$1=="status"{print $2}' "$TSM_GUARD_STATE")"
 case $out in
   *降级*) echo "ok - H3 降级警告明说" ;;
   *) echo "FAIL - H3 降级警告明说: $out"; fail=1 ;;
 esac
-rc=0; bash scripts/tsm-manager.sh unlock --bogus >/dev/null 2>&1 || rc=$?
+rc=0; bash scripts/tvm-manager.sh unlock --bogus >/dev/null 2>&1 || rc=$?
 check "H3 配置非法 unlock 参数校验仍生效" 64 "$rc"
-rc=0; bash scripts/tsm-manager.sh tailscale >/dev/null 2>&1 || rc=$?
+rc=0; bash scripts/tvm-manager.sh tailscale >/dev/null 2>&1 || rc=$?
 check "H3 配置非法非恢复命令严格拒绝" 1 "$rc"
-rc=0; bash scripts/tsm-manager.sh version >/dev/null 2>&1 || rc=$?
+rc=0; bash scripts/tvm-manager.sh version >/dev/null 2>&1 || rc=$?
 check "低危 配置非法 version 仍可用" 0 "$rc"
-rc=0; bash scripts/tsm-manager.sh help >/dev/null 2>&1 || rc=$?
+rc=0; bash scripts/tvm-manager.sh help >/dev/null 2>&1 || rc=$?
 check "低危 配置非法 help 仍可用" 0 "$rc"
 rm -f "$TSM_CONF"
 
@@ -126,14 +130,14 @@ exit 1
 EOF
 chmod +x "$TSM_STATE/bin/tailscale"
 rc=0
-out=$(PATH="$TSM_STATE/bin:$PATH" bash scripts/tsm-manager.sh tailscale 2>&1) || rc=$?
+out=$(PATH="$TSM_STATE/bin:$PATH" bash scripts/tvm-manager.sh tailscale 2>&1) || rc=$?
 check "M2 daemon 未运行 tailscale rc" 1 "$rc"
 case $out in
   *tailscaled\ 未运行*) echo "ok - M2 daemon 未运行明确报错" ;;
   *) echo "FAIL - M2 daemon 未运行明确报错: $out"; fail=1 ;;
 esac
 rc=0
-out=$(PATH="$TSM_STATE/bin:$PATH" bash scripts/tsm-manager.sh webdav plan 2>&1) || rc=$?
+out=$(PATH="$TSM_STATE/bin:$PATH" bash scripts/tvm-manager.sh webdav plan 2>&1) || rc=$?
 check "M2 daemon 未运行 webdav plan rc" 1 "$rc"
 case $out in
   *未取得\ tailnet\ 地址*) echo "ok - M2 webdav plan 明确报错" ;;
@@ -143,14 +147,14 @@ rm -f "$TSM_STATE/bin/tailscale"
 
 # --- 低危：多余参数报错 ---
 for args in "status extra" "confirm extra" "tailscale extra" "webdav bogus" "webdav plan extra"; do
-  rc=0; bash scripts/tsm-manager.sh $args >/dev/null 2>&1 || rc=$?
+  rc=0; bash scripts/tvm-manager.sh $args >/dev/null 2>&1 || rc=$?
   check "低危 多余参数报错 [$args]" 64 "$rc"
 done
 
 # --- 低危：系统关键路径拒绝 ---
 rc=0
 (
-  source scripts/tsm-common.sh
+  source scripts/tvm-common.sh
   tsm_path_system_critical /etc && tsm_path_system_critical /etc/passwd &&
     tsm_path_system_critical / && ! tsm_path_system_critical /var/lib/tailscale-vps-manager &&
     ! tsm_path_system_critical /srv/tsm-webdav
@@ -158,18 +162,18 @@ rc=0
 check "低危 系统关键路径判定" 0 "$rc"
 
 # 菜单立即退出
-if printf '0\n' | bash scripts/tsm-manager.sh >/dev/null; then echo "ok - 菜单退出"; else echo "FAIL - 菜单退出"; fail=1; fi
+if printf '0\n' | bash scripts/tvm-manager.sh >/dev/null; then echo "ok - 菜单退出"; else echo "FAIL - 菜单退出"; fail=1; fi
 
 # --- 第六轮低危：help/version 多余参数、菜单动作退出码、配置为目录 ---
-rc=0; bash scripts/tsm-manager.sh help extra >/dev/null 2>&1 || rc=$?
+rc=0; bash scripts/tvm-manager.sh help extra >/dev/null 2>&1 || rc=$?
 check "低危 help 多余参数报错" 64 "$rc"
-rc=0; bash scripts/tsm-manager.sh version extra >/dev/null 2>&1 || rc=$?
+rc=0; bash scripts/tvm-manager.sh version extra >/dev/null 2>&1 || rc=$?
 check "低危 version 多余参数报错" 64 "$rc"
-rc=0; printf 'x\n0\n' | bash scripts/tsm-manager.sh >/dev/null 2>&1 || rc=$?
+rc=0; printf 'x\n0\n' | bash scripts/tvm-manager.sh >/dev/null 2>&1 || rc=$?
 check "低危 菜单无效选择退出码" 64 "$rc"
-rc=0; TSM_CONF="$TSM_STATE" bash scripts/tsm-manager.sh status >/dev/null 2>&1 || rc=$?
+rc=0; TSM_CONF="$TSM_STATE" bash scripts/tvm-manager.sh status >/dev/null 2>&1 || rc=$?
 check "低危 配置为目录报错" 1 "$rc"
-out_confdir=$(TSM_CONF="$TSM_STATE" bash scripts/tsm-manager.sh status 2>&1 || true)
+out_confdir=$(TSM_CONF="$TSM_STATE" bash scripts/tvm-manager.sh status 2>&1 || true)
 case $out_confdir in *"不是普通文件"*) check "低危 配置为目录明说" 1 1 ;; *) check "低危 配置为目录明说" 1 0 ;; esac
 
 
@@ -182,25 +186,25 @@ mkdir -p "$grown14/a/b/c/d/e/f/g"
 touch "$grown14"/f{1..10001}
 printf 'TSM_WEBDAV_DIR=%s\n' "$grown14" >"$TSM_CONF"
 for sub in status audit tunnel vhm; do
-  rc=0; out14=$(bash scripts/tsm-manager.sh "$sub" 2>&1) || rc=$?
+  rc=0; out14=$(bash scripts/tvm-manager.sh "$sub" 2>&1) || rc=$?
   if ((rc <= 2)); then echo "ok - 第十四轮11 $sub 不被数据目录增长砖 (rc=$rc)"; else echo "FAIL - 第十四轮11 $sub rc=$rc"; fail=1; fi
   case $out14 in *"TSM_WEBDAV_DIR"*"无效"*) echo "FAIL - 第十四轮11 $sub 误报配置无效"; fail=1 ;; *) echo "ok - 第十四轮11 $sub 不误报配置无效" ;; esac
 done
-rc=0; out14=$(bash scripts/tsm-manager.sh confirm 2>&1) || rc=$?
+rc=0; out14=$(bash scripts/tvm-manager.sh confirm 2>&1) || rc=$?
 check "第十四轮11 confirm 不被数据目录增长砖 rc" 1 "$rc"
 case $out14 in *"没有待确认的锁网"*) echo "ok - 第十四轮11 confirm 正常判定无待确认" ;; *) echo "FAIL - 第十四轮11 confirm: $out14"; fail=1 ;; esac
-rc=0; out14=$(bash scripts/tsm-manager.sh webdav check 2>&1) || rc=$?
+rc=0; out14=$(bash scripts/tvm-manager.sh webdav check 2>&1) || rc=$?
 check "第十四轮11 webdav check 内容拒绝 rc" 1 "$rc"
 case $out14 in *"内容扫描未通过"*) echo "ok - 第十四轮11 webdav check 明说内容扫描" ;; *) echo "FAIL - 第十四轮11 webdav check: $out14"; fail=1 ;; esac
-rc=0; out14=$(bash scripts/tsm-manager.sh webdav plan 2>&1) || rc=$?
+rc=0; out14=$(bash scripts/tvm-manager.sh webdav plan 2>&1) || rc=$?
 check "第十四轮11 webdav plan 内容拒绝 rc" 1 "$rc"
 case $out14 in *"拒绝生成计划"*"内容扫描"*) echo "ok - 第十四轮11 webdav plan 明说内容扫描" ;; *) echo "FAIL - 第十四轮11 webdav plan: $out14"; fail=1 ;; esac
 clean14=$(mktemp -d)/webdav-clean
 mkdir -p "$clean14/docs"
 printf 'TSM_WEBDAV_DIR=%s/\n' "$clean14" >"$TSM_CONF"
-rc=0; out14=$(bash scripts/tsm-manager.sh webdav check 2>&1) || rc=$?
+rc=0; out14=$(bash scripts/tvm-manager.sh webdav check 2>&1) || rc=$?
 check "第十四轮11/低危 干净目录尾斜杠 check 通过 rc" 0 "$rc"
-rc=0; bash scripts/tsm-manager.sh webdav check extra >/dev/null 2>&1 || rc=$?
+rc=0; bash scripts/tvm-manager.sh webdav check extra >/dev/null 2>&1 || rc=$?
 check "第十四轮11 webdav check 多余参数报错" 64 "$rc"
 rm -f "$TSM_CONF"
 

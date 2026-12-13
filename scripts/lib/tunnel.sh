@@ -2,7 +2,7 @@
 # Cloudflare Tunnel 助手：cloudflared 检测、ingress 配置解析与校验、
 # Vaultwarden 暴露警告、面板端口×ingress 交叉核对（第十五轮中危 9）。不自动创建隧道（需维护者账号操作），给引导步骤。
 # 安全边界：Cloudflare 终止 TLS、能看到明文；Vaultwarden 默认只走 tailnet。
-# 由 tsm-common.sh 加载。
+# 由 tvm-common.sh 加载。
 
 # tsm_tunnel_ingress_parse 配置文件 -> TSV：hostname \t service
 # 按列表项解析：容忍行尾注释、path 字段、service 在 hostname 前。

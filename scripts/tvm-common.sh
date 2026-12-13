@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034
 # tailscale-vps-manager 公共库：bootstrap 信任检查、配置、日志、通用助手。
-# 由 tsm-manager.sh 加载，不要单独执行。
+# 由 tvm-manager.sh 加载，不要单独执行。
 #
 # 安全红线：本项目会改防火墙。任何真实改动必须显式确认 + 可回滚；
 # 绝不把维护者锁在门外是第一原则。默认只读，写操作一律走 guard。
@@ -14,7 +14,16 @@ TSM_ROOT=$(cd "$TSM_SCRIPTS_DIR/.." && pwd -P)
 TSM_LIB_DIR=$TSM_SCRIPTS_DIR/lib
 
 # --- 路径（bootstrap 前先定，测试模式判定依赖状态目录位置）---
-TSM_CONF=${TSM_CONF:-/etc/tailscale-vps-manager/tsm.conf}
+tsm_default_conf_path() {
+  local conf_dir=$1
+  local conf_path=$conf_dir/tvm.conf
+  if [[ ! -e $conf_path && ! -L $conf_path &&
+        ( -e $conf_dir/tsm.conf || -L $conf_dir/tsm.conf ) ]]; then
+    conf_path=$conf_dir/tsm.conf
+  fi
+  printf '%s' "$conf_path"
+}
+TSM_CONF=${TSM_CONF:-$(tsm_default_conf_path /etc/tailscale-vps-manager)}
 TSM_STATE=${TSM_STATE:-/var/lib/tailscale-vps-manager}
 # 配置/环境路径尾斜杠规范化接受（第十四轮低危）：信任检查
 # （trust.sh）拒绝尾斜杠形态，此前生产模式只报笼统的属主/
@@ -142,7 +151,7 @@ _tsm_bootstrap_path_ok() {
 tsm_bootstrap_check() {
   tsm_test_mode && return 0
   local f
-  for f in "$TSM_SCRIPTS_DIR/tsm-manager.sh" "$TSM_SCRIPTS_DIR/tsm-common.sh" "$TSM_LIB_DIR/trust.sh"; do
+  for f in "$TSM_SCRIPTS_DIR/tvm-manager.sh" "$TSM_SCRIPTS_DIR/tvm-common.sh" "$TSM_LIB_DIR/trust.sh"; do
     _tsm_bootstrap_path_ok "$f" || {
       printf '错误：%s 未通过受信任加载检查（须 root 所有、不可被他人写入、非符号链接）。\n' "$f" >&2
       printf '请将仓库放到 /opt 下（root 所有、755）后以 root 运行。\n' >&2
@@ -1045,7 +1054,7 @@ tsm_lock_acquire() {
   tsm_state_init || return 1
   exec 9>"$TSM_LOCK" || return 1
   if ! flock -n 9; then
-    printf '错误：已有另一个 tsm 进程在运行。\n' >&2
+    printf '错误：已有另一个 tvm 进程在运行。\n' >&2
     exec 9>&-
     return 75
   fi

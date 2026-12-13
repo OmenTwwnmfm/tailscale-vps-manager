@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
-# 配置解析测试：cloudflared ingress、sshd listenaddress、tsm.conf 白名单。
+# 配置解析测试：cloudflared ingress、sshd listenaddress、tvm.conf 白名单。
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 export TSM_TEST_MODE=1
 TSM_STATE=$(mktemp -d)
 export TSM_STATE
-# shellcheck source=../scripts/tsm-common.sh
-source scripts/tsm-common.sh
+# shellcheck source=../scripts/tvm-common.sh
+source scripts/tvm-common.sh
 for m in status audit vhm-link tunnel webdav update; do tsm_load_lib "$m"; done
 # 第十五轮中危 9：面板校验隔离真实 cloudflared 配置
 TSM_CLOUDFLARED_CONF=$TSM_STATE/no-cloudflared.yml
@@ -47,8 +47,8 @@ addrs=$(printf 'port 22\nlistenaddress 100.101.102.103:22\nlistenaddress 127.0.0
 check "sshd 解析条数" 2 "$(printf '%s\n' "$addrs" | grep -c .)"
 check "sshd 解析首行" "100.101.102.103:22" "$(printf '%s\n' "$addrs" | sed -n 1p)"
 
-# --- tsm.conf 白名单 ---
-export TSM_CONF=$TSM_STATE/tsm.conf
+# --- tvm.conf 白名单 ---
+export TSM_CONF=$TSM_STATE/tvm.conf
 cat >"$TSM_CONF" <<'EOF'
 TSM_FW_BACKEND=nftables
 TSM_GUARD_TIMEOUT=300
@@ -2544,7 +2544,7 @@ EOF
 rc=0; out19=$(printf '8\n0\n' |
   TSM_CONF="$TSM_STATE/cf19-menu.conf" \
   PATH="$cf19_bin:$PATH" \
-  bash scripts/tsm-manager.sh 2>&1) || rc=$?
+  bash scripts/tvm-manager.sh 2>&1) || rc=$?
 check "第十九轮低危 菜单8退出码取最大值 rc2" 2 "$rc"
 case $out19 in *"[暴露]"*"WebDAV 不应暴露"*) check "第十九轮低危 菜单8明说WebDAV暴露" 1 1 ;; *) check "第十九轮低危 菜单8明说WebDAV暴露" 1 0 ;; esac
 

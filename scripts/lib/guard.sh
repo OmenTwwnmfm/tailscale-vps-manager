@@ -4,7 +4,7 @@
 # -> 维护者经 tailnet 新连接 confirm 才生效；超时自动恢复快照。
 # 计时器优先 systemd（transient timer + 开机兜底 unit），不可用时
 # 降级 nohup 并明确警告（重启后计时消失）。
-# 绝不把维护者锁在门外是第一原则。由 tsm-common.sh 加载。
+# 绝不把维护者锁在门外是第一原则。由 tvm-common.sh 加载。
 
 # guard 状态文件键值：backend, deadline_epoch, timer_pid, timer_kind,
 # status(pending|confirmed|rolled-back|unlocked|rollback-failed),
@@ -382,7 +382,7 @@ _tsm_guard_exec_file_trusted() { # 路径
 _tsm_guard_exec_precheck() {
   local env_path bash_path manager
   env_path=$(_tsm_guard_exec_env_path)
-  manager=$TSM_SCRIPTS_DIR/tsm-manager.sh
+  manager=$TSM_SCRIPTS_DIR/tvm-manager.sh
   if [[ ! -f $env_path || ! -x $env_path ]] ||
      ! _tsm_guard_exec_file_trusted "$env_path"; then
     printf '错误：ExecStart 预检失败：%s 不存在、不可执行或未通过属主/mode/符号链接信任检查，拒绝武装回滚计时/判定开机 unit 就位（假绿防护）。请修复 coreutils env 后重试。\n' \
@@ -434,7 +434,7 @@ tsm_guard_custom_env() {
   if [[ $TSM_STATE != /var/lib/tailscale-vps-manager ]]; then
     printf 'TSM_STATE=%s\n' "$TSM_STATE"
   fi
-  if [[ $TSM_CONF != /etc/tailscale-vps-manager/tsm.conf ]]; then
+  if [[ $TSM_CONF != /etc/tailscale-vps-manager/tvm.conf ]]; then
     printf 'TSM_CONF=%s\n' "$TSM_CONF"
   fi
   if [[ $TSM_LOG != "$TSM_STATE/manager.log" ]]; then
@@ -511,7 +511,7 @@ _tsm_guard_boot_unit_dir() {
 }
 
 _tsm_guard_boot_service_text() {
-  local manager=$TSM_SCRIPTS_DIR/tsm-manager.sh
+  local manager=$TSM_SCRIPTS_DIR/tvm-manager.sh
   local env_args="" kv assignments
   assignments=$(_tsm_guard_exec_env_assignments) || return 1
   while IFS= read -r kv; do
@@ -2384,7 +2384,7 @@ _tsm_guard_dir_is_transient() { # 目录
 # + 普通非符号链接文件 + nlink=1（硬链接别名不
 # 豁免）+ 内容形状（timer 的 Unit 指向同名
 # service 或缺省同名；service 的 ExecStart 为
-# tsm-manager.sh _guard-bootcheck 自有形态且无
+# tvm-manager.sh（兼容 tsm-manager.sh）_guard-bootcheck 自有形态且无
 # _guard-rollback Exec、无指向本项目的依赖/触发
 # 键）。异名 window timer 指向规范 service、window
 # service 执行 _guard-rollback、空后缀、symlink/
@@ -2494,10 +2494,10 @@ _tsm_guard_own_transient_window() { # 目录 unit 名 文件
         fi
         if [[ $section:$key == Service:ExecStart ]]; then
           [[ $base == *.service ]] || return 1
-          # 自有形态：tsm-manager.sh + _guard-bootcheck
+          # 自有形态：tvm-manager.sh（兼容 tsm-manager.sh）+ _guard-bootcheck
           # 独立 token，缺一不豁免
           case $expanded in
-            *tsm-manager.sh*) ;;
+            *tvm-manager.sh*|*tsm-manager.sh*) ;;
             *) return 1 ;;
           esac
           [[ $expanded =~ (^|[^A-Za-z0-9_.-])_guard-bootcheck([^A-Za-z0-9_.-]|$) ]] ||
@@ -2810,7 +2810,7 @@ _tsm_guard_specifier_expand() { # 值 unit 名 作用域
 
 # Exec* 值是否含 guard 子命令独立 token（第二十轮
 # 中危 3 + 第二十一轮中危 1a/1b）：克隆别名只改
-# 脚本名（/opt/evil.sh、/usr/local/bin/tsm、$TSM
+# 脚本名（/opt/evil.sh、/usr/local/bin/tvm、$TSM
 # 变量形态）时子命令 token 仍在，含之即判触发，
 # 不再要求 tsm-manager.sh 与 token 同时出现；
 # _guard-rollback 子命令经 manager 分发到 rollback
@@ -5386,9 +5386,9 @@ _tsm_guard_start_nohup_timer() { # backend timeout
   while IFS= read -r kv; do
     [[ -n $kv ]] && env_args+=("$kv")
   done <<<"$assignments"
-  log_warn "回滚计时使用 nohup 后台进程：机器重启后计时消失且无开机兜底，确认窗口内请勿重启；重启后立即 tsm audit 复核。"
+  log_warn "回滚计时使用 nohup 后台进程：机器重启后计时消失且无开机兜底，确认窗口内请勿重启；重启后立即 tvm audit 复核。"
   nohup "$(_tsm_guard_exec_env_path)" -i "${env_args[@]}" bash \
-    "$TSM_SCRIPTS_DIR/tsm-manager.sh" _guard-rollback \
+    "$TSM_SCRIPTS_DIR/tvm-manager.sh" _guard-rollback \
     "$backend" "$timeout" </dev/null >/dev/null 2>&1 9>&- &
   local pid=$!
   # worker 先 sleep timeout（>=1s）再判定，0.2s 后应仍存活；
@@ -5401,7 +5401,7 @@ _tsm_guard_start_nohup_timer() { # backend timeout
     if [[ ${stat_rest%% *} != Z && -r /proc/$pid/cmdline ]]; then
       cmdline=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)
       case $cmdline in
-        *tsm-manager.sh*_guard-rollback*) alive=1 ;;
+        *tvm-manager.sh*_guard-rollback*|*tsm-manager.sh*_guard-rollback*) alive=1 ;;
       esac
     fi
   fi
@@ -5472,7 +5472,7 @@ _tsm_guard_start_timer_impl() {
       if _tsm_guard_boot_dropins_present "$unit_dir" ||
          _tsm_guard_boot_shadow_present "$unit_dir"; then
         poison=1
-        log_warn "开机 unit 安装失败且复检命中 drop-in/依赖目录/全局层/遮蔽毒化（poison）：transient window timer 同样受前缀/类型/slice/manager 层覆盖，拒绝武装 transient 计时，降级 nohup 计时（免疫 drop-in）；重启后无开机兜底。注意：poison 未清除前 confirm 必然被拒（开机 unit 无法判定就位），本次锁网只能试运行到确认窗口到期自动回滚，不能靠 confirm 生效；如需生效，先移除毒化 drop-in/遮蔽/覆盖文件、tsm audit 复核后再重新 lock。"
+        log_warn "开机 unit 安装失败且复检命中 drop-in/依赖目录/全局层/遮蔽毒化（poison）：transient window timer 同样受前缀/类型/slice/manager 层覆盖，拒绝武装 transient 计时，降级 nohup 计时（免疫 drop-in）；重启后无开机兜底。注意：poison 未清除前 confirm 必然被拒（开机 unit 无法判定就位），本次锁网只能试运行到确认窗口到期自动回滚，不能靠 confirm 生效；如需生效，先移除毒化 drop-in/遮蔽/覆盖文件、tvm audit 复核后再重新 lock。"
       else
         log_warn "开机兜底 unit 安装失败（未命中 drop-in/遮蔽毒化），重启后回滚兜底不可用。"
       fi
@@ -5526,7 +5526,7 @@ _tsm_guard_start_timer_impl() {
           --property=RestartMaxDelaySec=3600 \
           --property=RestartPreventExitStatus=2 \
           "$(_tsm_guard_exec_env_path)" -i "${env_args[@]}" bash \
-          "$TSM_SCRIPTS_DIR/tsm-manager.sh" _guard-bootcheck >/dev/null 2>&1; then
+          "$TSM_SCRIPTS_DIR/tvm-manager.sh" _guard-bootcheck >/dev/null 2>&1; then
           printf 'systemd 0\n'
           return 0
         fi
@@ -5544,7 +5544,7 @@ _tsm_guard_start_timer_impl() {
           --property=RestartSec=30 \
           --property=RestartPreventExitStatus=2 \
           "$(_tsm_guard_exec_env_path)" -i "${env_args[@]}" bash \
-          "$TSM_SCRIPTS_DIR/tsm-manager.sh" _guard-bootcheck >/dev/null 2>&1; then
+          "$TSM_SCRIPTS_DIR/tvm-manager.sh" _guard-bootcheck >/dev/null 2>&1; then
           printf 'systemd 0\n'
           return 0
         fi
@@ -5581,7 +5581,7 @@ tsm_guard_stop_timer() { # [kind pid]：调用方先捕获再写状态时传入�
       sleep 0.05
     done
     case $cmdline in
-      *tsm-manager.sh*_guard-rollback*|*"${TSM_GUARD_TIMER_CMD:-/nonexistent}"*)
+      *tvm-manager.sh*_guard-rollback*|*tsm-manager.sh*_guard-rollback*|*"${TSM_GUARD_TIMER_CMD:-/nonexistent}"*)
         kill "$pid" 2>/dev/null || true ;;
       *)
         log_warn "计时器 PID $pid 的 cmdline 不属于本工具（可能已被复用），不 kill。" ;;
@@ -5697,7 +5697,7 @@ tsm_guard_reapply_lock() {
   # 事实，属确定性失败：终局码 2 不进无限重试环，留明确状态
   # 与告警等人工核查（第九轮 4）。
   if [[ $backend == nftables ]] && _tsm_guard_snapshot_foreign; then
-    log_error "快照显示锁前已存在 table inet tsm/tsmhold（他人同名表），拒绝自动重应用（确定性失败，不自动重试）。请经救援控制台手动核查，处理后运行 tsm audit 并按指引 unlock/重新 lock。"
+    log_error "快照显示锁前已存在 table inet tsm/tsmhold（他人同名表），拒绝自动重应用（确定性失败，不自动重试）。请经救援控制台手动核查，处理后运行 tvm audit 并按指引 unlock/重新 lock。"
     return 2
   fi
   # foreign goto 确定性失败出口（第十轮 3）：goto 自有链使
@@ -5708,7 +5708,7 @@ tsm_guard_reapply_lock() {
     tsm_fw_foreign_goto_present "$backend" || goto_rc=$?
   fi
   if ((goto_rc == 0)); then
-    log_error "存在 goto (-g) 引用自有链（TSM-LOCK/TSM-FWD/TSM-HOLD/DOCKER-USER），重应用无法修复他人 goto 规则（确定性失败，不自动重试）。请经救援控制台核查并删除该 goto 规则后运行 tsm audit，再按指引 unlock/重新 lock。"
+    log_error "存在 goto (-g) 引用自有链（TSM-LOCK/TSM-FWD/TSM-HOLD/DOCKER-USER），重应用无法修复他人 goto 规则（确定性失败，不自动重试）。请经救援控制台核查并删除该 goto 规则后运行 tvm audit，再按指引 unlock/重新 lock。"
     return 2
   fi
   if tsm_guard_lock_intact "$backend"; then
@@ -5721,7 +5721,7 @@ tsm_guard_reapply_lock() {
   # 完整（半应用/规则漂移/采集异常），复验不过按瞬时失败退避
   # 重试，不报假成功。
   if ! tsm_guard_lock_intact "$backend"; then
-    log_error "锁定规则重应用后复验仍不完整（半应用/漂移/无法判定），不报成功，将退避重试；持续失败请经救援控制台 tsm audit 核查。"
+    log_error "锁定规则重应用后复验仍不完整（半应用/漂移/无法判定），不报成功，将退避重试；持续失败请经救援控制台 tvm audit 核查。"
     return 1
   fi
   return 0
@@ -5766,7 +5766,7 @@ _tsm_guard_bootcheck_ensure_units() {
     log_error "开机兜底 unit 缺失/损坏且补装失败，锁定/回滚将不跨重启，请立即核查 systemd unit 与 drop-in。"
     return 1
   fi
-  log_warn "systemd 不可用：锁定不跨重启，重启后须立即 tsm audit 复核。"
+  log_warn "systemd 不可用：锁定不跨重启，重启后须立即 tvm audit 复核。"
   return 0
 }
 
@@ -5780,7 +5780,7 @@ _tsm_guard_bootcheck_impl() {
   case $status in
     confirmed)
       if ! tsm_guard_backend_valid "$backend"; then
-        log_error "guard confirmed 但后端未知/损坏，无法重应用锁定，请立即 tsm audit 核查。"
+        log_error "guard confirmed 但后端未知/损坏，无法重应用锁定，请立即 tvm audit 核查。"
         return 2
       fi
       local reapply_rc=0 ensure_rc=0
@@ -5793,7 +5793,7 @@ _tsm_guard_bootcheck_impl() {
         return 2
       fi
       if ((reapply_rc != 0)); then
-        log_error "guard confirmed 但锁定规则重应用失败，公网可能已暴露，将退避重试，请立即 tsm audit 核查。"
+        log_error "guard confirmed 但锁定规则重应用失败，公网可能已暴露，将退避重试，请立即 tvm audit 核查。"
         return 1
       fi
       if ((ensure_rc != 0)); then
@@ -5827,7 +5827,7 @@ _tsm_guard_bootcheck_impl() {
       return 2
       ;;
     *)
-      log_error "guard 状态未知或损坏（status=$(tsm_strip_ctrl "$status")），拒绝自动判定，请 tsm audit 核查；核查后 tsm unlock 或经救援控制台手动恢复。"
+      log_error "guard 状态未知或损坏（status=$(tsm_strip_ctrl "$status")），拒绝自动判定，请 tvm audit 核查；核查后 tvm unlock 或经救援控制台手动恢复。"
       return 2
       ;;
   esac
@@ -5915,7 +5915,7 @@ _tsm_guard_bootcheck_impl() {
   fi
   if ((restore_deterministic)); then
     if tsm_guard_write_state "$backend" "$deadline" 0 rollback-failed ""; then
-      log_error "自动回滚确定性失败（快照无/坏或 foreign 表，终局不自动重试）！状态已记录为 rollback-failed，请立即经救援控制台检查防火墙，处理后运行 tsm unlock 转残留清理。"
+      log_error "自动回滚确定性失败（快照无/坏或 foreign 表，终局不自动重试）！状态已记录为 rollback-failed，请立即经救援控制台检查防火墙，处理后运行 tvm unlock 转残留清理。"
     else
       log_error "自动回滚确定性失败且状态写入失败！请立即经救援控制台检查防火墙。"
     fi
@@ -5982,7 +5982,7 @@ _tsm_lock_status_gate() {
       return 1
       ;;
     confirmed)
-      printf '错误：当前已处于锁定状态（guard confirmed）。如需重新锁网，先 tsm unlock 恢复快照。\n' >&2
+      printf '错误：当前已处于锁定状态（guard confirmed）。如需重新锁网，先 tvm unlock 恢复快照。\n' >&2
       return 1
       ;;
     rollback-failed)
@@ -5993,12 +5993,12 @@ _tsm_lock_status_gate() {
       printf '%s' "$status"
       ;;
     confirmed*)
-      printf '错误：guard 状态形似 confirmed 但损坏（status=%s），拒绝锁网。先 tsm audit 核查；确认规则确已锁定后，将状态文件 status 修正为 confirmed 再 tsm unlock，或经救援控制台手动恢复。\n' \
+      printf '错误：guard 状态形似 confirmed 但损坏（status=%s），拒绝锁网。先 tvm audit 核查；确认规则确已锁定后，将状态文件 status 修正为 confirmed 再 tvm unlock，或经救援控制台手动恢复。\n' \
         "$(tsm_strip_ctrl "$status")" >&2
       return 1
       ;;
     *)
-      printf '错误：guard 状态未知或损坏（status=%s），拒绝锁网。先 tsm audit 核查，必要时经救援控制台手动恢复后清理状态文件。\n' \
+      printf '错误：guard 状态未知或损坏（status=%s），拒绝锁网。先 tvm audit 核查，必要时经救援控制台手动恢复后清理状态文件。\n' \
         "$(tsm_strip_ctrl "$status")" >&2
       return 1
       ;;
@@ -6064,7 +6064,7 @@ _tsm_lock_other_backend_gate() { # $1=本次后端
   fi
   tsm_fw_residual_present "$other" || other_rc=$?
   if ((other_rc == 0 || other_rc == 3)); then
-    printf '错误：另一防火墙后端（%s）存在 TSM 锁定残留，拒绝锁网以免覆盖原快照。先运行 tsm unlock 清理残留，再重试。\n' "$other" >&2
+    printf '错误：另一防火墙后端（%s）存在 TSM 锁定残留，拒绝锁网以免覆盖原快照。先运行 tvm unlock 清理残留，再重试。\n' "$other" >&2
     return 1
   elif ((other_rc == 2)); then
     printf '错误：无法判定另一防火墙后端（%s）是否有 TSM 残留，拒绝锁网。请经救援控制台核查后重试。\n' "$other" >&2
@@ -6095,7 +6095,7 @@ _tsm_lock_rolled_back_cleanup() { # backend
     tsm_guard_uninstall_boot_units ||
       log_warn "已回滚，但开机 unit 卸载失败，请手动检查 tsm-guard-rollback.service/timer。"
   else
-    log_error "已回滚但 rolled-back 状态写入失败（仍为 pending）；下次 tsm lock 将先触发回滚判定。"
+    log_error "已回滚但 rolled-back 状态写入失败（仍为 pending）；下次 tvm lock 将先触发回滚判定。"
   fi
 }
 
@@ -6161,7 +6161,7 @@ _tsm_lock_impl() {
       printf '已取消，未做任何变更。\n'
       return 1
     }
-    tsm_confirm_yes "确认二：已用 tailnet 地址 SSH 登录验证过，且确认锁网？${TSM_GUARD_TIMEOUT} 秒内需经 tailnet 新连接执行 tsm confirm，否则自动回滚。" || {
+    tsm_confirm_yes "确认二：已用 tailnet 地址 SSH 登录验证过，且确认锁网？${TSM_GUARD_TIMEOUT} 秒内需经 tailnet 新连接执行 tvm confirm，否则自动回滚。" || {
       printf '已取消，未做任何变更。\n'
       return 1
     }
@@ -6248,8 +6248,8 @@ _tsm_lock_impl() {
     return 1
   fi
 
-  log_info "锁网已应用，等待确认（${TSM_GUARD_TIMEOUT}s 内执行 tsm confirm，计时器=$kind）。"
-  printf '锁网已应用。现在请经 tailnet（%s）新开连接并执行：tsm confirm\n' "$ip"
+  log_info "锁网已应用，等待确认（${TSM_GUARD_TIMEOUT}s 内执行 tvm confirm，计时器=$kind）。"
+  printf '锁网已应用。现在请经 tailnet（%s）新开连接并执行：tvm confirm\n' "$ip"
   printf '%s 秒内未确认将自动回滚。注意：在旧公网会话里 confirm 会被拒绝。\n' "$TSM_GUARD_TIMEOUT"
   # 回滚时刻量化披露（第十三轮低危）：deadline 是判定下限
   # 不是完成时刻——systemd window/boot timer 精度钉 1s，
@@ -6491,7 +6491,7 @@ tsm_confirm_verify_channel() {
   if ! tsm_epoch_valid "$lock_epoch" || [[ $lock_epoch == 0 ]] ||
      ((lock_epoch > now + 300)) ||
      ! _tsm_guard_baseline_present; then
-    printf '错误：pending 缺少新连接证明（lock_epoch/基线缺失或异常，可能是旧版本状态或锁规则尚未应用完），拒绝确认。请等自动回滚或 tsm unlock 后重新 lock，再经 tailnet 新开连接 confirm。\n' >&2
+    printf '错误：pending 缺少新连接证明（lock_epoch/基线缺失或异常，可能是旧版本状态或锁规则尚未应用完），拒绝确认。请等自动回滚或 tvm unlock 后重新 lock，再经 tailnet 新开连接 confirm。\n' >&2
     return 1
   fi
   if [[ $lock_boot_epoch != 0 ]]; then
@@ -6514,7 +6514,7 @@ tsm_confirm_verify_channel() {
       diff=$((ticks_age - epoch_age))
       ((diff < 0)) && diff=$((-diff))
       if ((diff > 60)); then
-        printf '错误：新连接证明不一致（lock_uptime_ticks 推算年龄 %ss 与 lock_epoch 年龄 %ss 相差超过 60s，状态可能被伪造/损坏或墙钟大跳变），拒绝确认。请等自动回滚或 tsm unlock 后重新 lock，再经 tailnet 新开连接 confirm。\n' \
+        printf '错误：新连接证明不一致（lock_uptime_ticks 推算年龄 %ss 与 lock_epoch 年龄 %ss 相差超过 60s，状态可能被伪造/损坏或墙钟大跳变），拒绝确认。请等自动回滚或 tvm unlock 后重新 lock，再经 tailnet 新开连接 confirm。\n' \
           "$ticks_age" "$epoch_age" >&2
         return 1
       fi
@@ -6540,7 +6540,7 @@ tsm_confirm_verify_channel() {
   fi
   local peer
   peer=$(tsm_loginctl_session_peer) || {
-    printf '错误：未检测到 SSH 连接来源（sudo 可能剥掉了 SSH_CONNECTION）。请用 sudo --preserve-env=SSH_CONNECTION tsm confirm，或以 root 经 tailnet 直连后 confirm。\n' >&2
+    printf '错误：未检测到 SSH 连接来源（sudo 可能剥掉了 SSH_CONNECTION）。请用 sudo --preserve-env=SSH_CONNECTION tvm confirm，或以 root 经 tailnet 直连后 confirm。\n' >&2
     return 1
   }
   if [[ $(tsm_addr_class "$peer") != tailnet ]]; then
@@ -6567,12 +6567,12 @@ _tsm_confirm_impl() {
   status=$(tsm_guard_status)
   class=$(tsm_guard_status_class "$status")
   if [[ $class == pending-like ]]; then
-    printf '错误：guard 状态形似 pending 但损坏（status=%s），拒绝确认。运行 tsm unlock 回滚，或等开机/计时判定自动回滚。\n' \
+    printf '错误：guard 状态形似 pending 但损坏（status=%s），拒绝确认。运行 tvm unlock 回滚，或等开机/计时判定自动回滚。\n' \
       "$(tsm_strip_ctrl "$status")" >&2
     return 1
   fi
   if ! tsm_guard_status_valid "$status"; then
-    printf '错误：guard 状态未知或损坏（status=%s），拒绝确认。先 tsm audit 核查；形似 confirmed 时核查后修正 status 再 tsm unlock。\n' \
+    printf '错误：guard 状态未知或损坏（status=%s），拒绝确认。先 tvm audit 核查；形似 confirmed 时核查后修正 status 再 tvm unlock。\n' \
       "$(tsm_strip_ctrl "$status")" >&2
     return 1
   fi
@@ -6589,7 +6589,7 @@ _tsm_confirm_impl() {
   deadline=$(tsm_guard_read deadline_epoch)
   now=$(date +%s)
   if ! tsm_guard_deadline_check "$deadline" "$now"; then
-    printf '错误：确认窗口已过期或 deadline 损坏（deadline=%s），拒绝确认。等待自动回滚，或运行 tsm unlock 回滚。\n' "${deadline:-未知}" >&2
+    printf '错误：确认窗口已过期或 deadline 损坏（deadline=%s），拒绝确认。等待自动回滚，或运行 tvm unlock 回滚。\n' "${deadline:-未知}" >&2
     return 1
   fi
   # 通道校验在拿锁前做（loginctl 逐会话查询可能慢，不持锁等待，
@@ -6619,7 +6619,7 @@ _tsm_confirm_impl() {
   deadline=$(tsm_guard_read deadline_epoch)
   now=$(date +%s)
   if ! tsm_guard_deadline_check "$deadline" "$now"; then
-    printf '错误：确认窗口已过期或 deadline 损坏（deadline=%s），拒绝确认。等待自动回滚，或运行 tsm unlock 回滚。\n' "${deadline:-未知}" >&2
+    printf '错误：确认窗口已过期或 deadline 损坏（deadline=%s），拒绝确认。等待自动回滚，或运行 tvm unlock 回滚。\n' "${deadline:-未知}" >&2
     return 1
   fi
   # 规则漂移校验（审计 M5）：pending 期间规则被 flush/改动时拒绝
@@ -6638,13 +6638,13 @@ _tsm_confirm_impl() {
       return 1
     fi
   else
-    log_warn "systemd 不可用：锁定不跨重启，重启后须立即 tsm audit 复核并重新锁网。"
+    log_warn "systemd 不可用：锁定不跨重启，重启后须立即 tvm audit 复核并重新锁网。"
   fi
   # 写状态前最后复查 deadline：通道/规则/unit 校验耗时不构成
   # deadline 后宽限（低危修复）。
   now=$(date +%s)
   if ! tsm_guard_deadline_check "$deadline" "$now"; then
-    printf '错误：确认窗口已过期（deadline=%s），拒绝确认。等待自动回滚，或运行 tsm unlock 回滚。\n' "$deadline" >&2
+    printf '错误：确认窗口已过期（deadline=%s），拒绝确认。等待自动回滚，或运行 tvm unlock 回滚。\n' "$deadline" >&2
     return 1
   fi
   # 先捕获计时器信息、写 confirmed 成功再停计时（审计 M1/低危）：
@@ -6660,7 +6660,7 @@ _tsm_confirm_impl() {
   tsm_guard_stop_timer "$timer_kind" "$timer_pid"
   _tsm_guard_baseline_clear || true
   log_info "锁网已确认生效（后端=$backend，确认来源=$src）。"
-  printf '锁网已确认生效。建议立即跑一次 tsm audit 复核零公网暴露。\n'
+  printf '锁网已确认生效。建议立即跑一次 tvm audit 复核零公网暴露。\n'
 }
 
 tsm_unlock() {
@@ -6708,7 +6708,7 @@ _tsm_confirm_nft_table_delete() {
 _tsm_unlock_ensure_nft_consent() {
   [[ ${nft_delete_consented:-0} == 1 ]] && return 0
   if ((TSM_LOCK_DEPTH > 0)); then
-    printf '错误：nft 整表删除未经锁外明说确认，拒绝在持锁状态下交互提示或删表。未做整表删除，请重跑 tsm unlock 并在提示时确认。\n' >&2
+    printf '错误：nft 整表删除未经锁外明说确认，拒绝在持锁状态下交互提示或删表。未做整表删除，请重跑 tvm unlock 并在提示时确认。\n' >&2
     return 1
   fi
   if _tsm_confirm_nft_table_delete; then
@@ -6854,7 +6854,7 @@ _tsm_unlock_prompt() {
   fallback_preconsent=0
   nft_delete_consented=0
   if [[ -n $missing_other ]]; then
-    printf '警告：另一防火墙后端（%s）工具缺失，本次只能清理已知后端，不会报完全成功；请安装 %s 包后重跑 tsm unlock 核查另一后端。\n' \
+    printf '警告：另一防火墙后端（%s）工具缺失，本次只能清理已知后端，不会报完全成功；请安装 %s 包后重跑 tvm unlock 核查另一后端。\n' \
       "$missing_other" "$missing_other" >&2
     printf '已知后端清理后将停回滚计时并卸载开机 unit 进入不重锁中间态：重启不会经 tsm boot unit 重应用已知后端锁定，但状态保留待核查另一后端。\n' >&2
   fi
@@ -6927,11 +6927,11 @@ _tsm_unlock_no_relock_guard() {
   timer_pid=$(tsm_guard_read timer_pid 2>/dev/null || true)
   tsm_guard_stop_timer "$timer_kind" "$timer_pid"
   if tsm_guard_uninstall_boot_units; then
-    printf '已停回滚计时并卸载开机 unit，进入不重锁中间态：重启不会经 tsm boot unit 重应用已知后端锁定。状态仍为 %s（未写 unlocked），请按上文指引核查后重跑 tsm unlock 完成解锁；在此之前不要运行 _guard-bootcheck。\n' \
+    printf '已停回滚计时并卸载开机 unit，进入不重锁中间态：重启不会经 tsm boot unit 重应用已知后端锁定。状态仍为 %s（未写 unlocked），请按上文指引核查后重跑 tvm unlock 完成解锁；在此之前不要运行 _guard-bootcheck。\n' \
       "$status" >&2
     return 0
   fi
-  printf '警告：开机 unit 卸载失败，重启时 bootcheck 可能按状态 %s 重应用锁定（重锁陷阱）。重启前请先按上文指引重跑 tsm unlock，或经救援控制台手动执行 systemctl disable --now tsm-guard-rollback.timer tsm-guard-rollback.service 并核查防火墙。\n' \
+  printf '警告：开机 unit 卸载失败，重启时 bootcheck 可能按状态 %s 重应用锁定（重锁陷阱）。重启前请先按上文指引重跑 tvm unlock，或经救援控制台手动执行 systemctl disable --now tsm-guard-rollback.timer tsm-guard-rollback.service 并核查防火墙。\n' \
     "$status" >&2
   return 1
 }
@@ -6945,7 +6945,7 @@ _tsm_unlock_execute() {
     # 卸载失败不报成功，不留 unit 每开机空转判定。
     if _tsm_guard_boot_units_residual_present; then
       if ! tsm_guard_uninstall_boot_units; then
-        printf '错误：当前未锁定且无残留规则，但开机 unit 残留卸载失败，未报解锁成功。请核查 systemd unit/drop-in/遮蔽文件后重跑 tsm unlock。\n' >&2
+        printf '错误：当前未锁定且无残留规则，但开机 unit 残留卸载失败，未报解锁成功。请核查 systemd unit/drop-in/遮蔽文件后重跑 tvm unlock。\n' >&2
         return 1
       fi
       printf '当前未处于锁定状态（guard status=%s）且无残留锁定规则，残留开机 unit 已卸载。\n' "$status"
@@ -6958,7 +6958,7 @@ _tsm_unlock_execute() {
   # 确认不执行任何规则（第九轮低危/3）。
   if [[ $mode == snapshot && $backend == nftables ]] &&
      ! _tsm_unlock_ensure_nft_consent; then
-    printf '已取消，未做任何变更。确认整表删除后重跑 tsm unlock。\n'
+    printf '已取消，未做任何变更。确认整表删除后重跑 tvm unlock。\n'
     return 1
   fi
   local restore_ok=0
@@ -7008,7 +7008,7 @@ _tsm_unlock_execute() {
     # 未预确认（不应发生）直接失败不提示。
     printf '快照恢复不可用或失败。残留清理将删除本项目链/跳转并将 INPUT 策略恢复为 ACCEPT（原策略/跳转位置无从考证；他人引用自有链时保留空链）。\n' >&2
     if ((fallback_preconsent == 0)); then
-      printf '错误：fallback 残留清理未经锁外确认，拒绝在持锁状态下交互提示。未转残留清理，请重跑 tsm unlock。\n' >&2
+      printf '错误：fallback 残留清理未经锁外确认，拒绝在持锁状态下交互提示。未转残留清理，请重跑 tvm unlock。\n' >&2
     else
       local -a fb_backends=("${residual_backends[@]}")
       ((${#fb_backends[@]} > 0)) || fb_backends=("$backend")
@@ -7022,10 +7022,10 @@ _tsm_unlock_execute() {
     # 第九轮 2）：不写 unlocked 不报完全成功，状态保留可重试，
     # 并推进到不重锁中间态（停计时/卸 unit），重启不重锁。
     if [[ -n $missing_other ]]; then
-      printf '错误：已知后端锁定改动已撤销，但另一后端（%s）工具缺失、残留无法判定，拒绝报解锁成功。状态仍为 %s，请安装 %s 包后重跑 tsm unlock。\n' \
+      printf '错误：已知后端锁定改动已撤销，但另一后端（%s）工具缺失、残留无法判定，拒绝报解锁成功。状态仍为 %s，请安装 %s 包后重跑 tvm unlock。\n' \
         "$missing_other" "$status" "$missing_other" >&2
     else
-      printf '错误：已知后端锁定改动已撤销，但另一后端残留无法判定，拒绝报解锁成功。状态仍为 %s，请核查另一后端后重跑 tsm unlock。\n' "$status" >&2
+      printf '错误：已知后端锁定改动已撤销，但另一后端残留无法判定，拒绝报解锁成功。状态仍为 %s，请核查另一后端后重跑 tvm unlock。\n' "$status" >&2
     fi
     _tsm_unlock_no_relock_guard || true
     return 1
@@ -7038,7 +7038,7 @@ _tsm_unlock_execute() {
     timer_kind=$(tsm_guard_read timer_kind 2>/dev/null || true)
     timer_pid=$(tsm_guard_read timer_pid 2>/dev/null || true)
     if ! tsm_guard_write_state "$backend" 0 0 unlocked ""; then
-      printf '错误：锁定改动已撤销，但 unlocked 状态写入失败。状态仍为 %s，请排查状态目录后重跑 tsm unlock。\n' "$status" >&2
+      printf '错误：锁定改动已撤销，但 unlocked 状态写入失败。状态仍为 %s，请排查状态目录后重跑 tvm unlock。\n' "$status" >&2
       _tsm_unlock_no_relock_guard || true
       return 1
     fi
@@ -7046,7 +7046,7 @@ _tsm_unlock_execute() {
     if ! tsm_guard_uninstall_boot_units; then
       # 卸载失败不报完全成功（第十一轮低危）：状态已 unlocked，
       # 重跑 unlock 走 noop 路径重试卸载残留 unit。
-      printf '错误：锁定改动已撤销且状态已写 unlocked，但开机 unit 卸载失败，未报完全成功。请核查 systemd unit/drop-in/遮蔽文件后重跑 tsm unlock 重试卸载。\n' >&2
+      printf '错误：锁定改动已撤销且状态已写 unlocked，但开机 unit 卸载失败，未报完全成功。请核查 systemd unit/drop-in/遮蔽文件后重跑 tvm unlock 重试卸载。\n' >&2
       return 1
     fi
     log_info "已解锁，锁定改动已撤销。"
@@ -7054,7 +7054,7 @@ _tsm_unlock_execute() {
     return 0
   fi
   if tsm_guard_write_state "$backend" 0 0 rollback-failed ""; then
-    printf '解锁失败（状态 rollback-failed），请经救援控制台手动检查，或重跑 tsm unlock 转残留清理。\n' >&2
+    printf '解锁失败（状态 rollback-failed），请经救援控制台手动检查，或重跑 tvm unlock 转残留清理。\n' >&2
   else
     printf '解锁失败且状态写入失败，请经救援控制台手动检查。\n' >&2
   fi
@@ -7132,12 +7132,12 @@ _tsm_unlock_impl() {
   while ((round < 5)); do
     case $mode in
       refuse-confirmed-like)
-        printf '错误：guard 状态形似 confirmed 但损坏（status=%s），拒绝 unlock 且不覆盖状态。先 tsm audit 核查；确认规则确已锁定后，将状态文件 status 修正为 confirmed 再 tsm unlock，或经救援控制台手动恢复。\n' \
+        printf '错误：guard 状态形似 confirmed 但损坏（status=%s），拒绝 unlock 且不覆盖状态。先 tvm audit 核查；确认规则确已锁定后，将状态文件 status 修正为 confirmed 再 tvm unlock，或经救援控制台手动恢复。\n' \
           "$(tsm_strip_ctrl "$status")" >&2
         return 1
         ;;
       refuse-unknown)
-        printf '错误：guard 状态未知或损坏（status=%s），拒绝 unlock 且不覆盖状态。先 tsm audit 核查，必要时经救援控制台手动恢复。\n' \
+        printf '错误：guard 状态未知或损坏（status=%s），拒绝 unlock 且不覆盖状态。先 tvm audit 核查，必要时经救援控制台手动恢复。\n' \
           "$(tsm_strip_ctrl "$status")" >&2
         return 1
         ;;
@@ -7145,7 +7145,7 @@ _tsm_unlock_impl() {
         # 另一后端无法判定不报成功（审计 M6 + 第八轮 4），
         # 已知后端干净不代表另一后端无锁定残留。
         if [[ -n $missing_other ]]; then
-          printf '错误：另一防火墙后端（%s）工具缺失，无法判定其残留锁定规则，拒绝报解锁成功。请安装 %s 包后重跑 tsm unlock。\n' \
+          printf '错误：另一防火墙后端（%s）工具缺失，无法判定其残留锁定规则，拒绝报解锁成功。请安装 %s 包后重跑 tvm unlock。\n' \
             "$missing_other" "$missing_other" >&2
         else
           printf '错误：无法判定残留锁定规则（另一后端命令失败），拒绝报解锁成功。请经救援控制台核查防火墙。\n' >&2
@@ -7177,7 +7177,7 @@ _tsm_unlock_impl() {
     round=$((round + 1))
     printf '提示：guard 状态/残留模式在确认期间已变化，未做任何变更，按最新状态重新确认。\n' >&2
   done
-  printf '错误：guard 状态/残留模式持续变化，未做任何变更。请核查并发操作后重跑 tsm unlock。\n' >&2
+  printf '错误：guard 状态/残留模式持续变化，未做任何变更。请核查并发操作后重跑 tvm unlock。\n' >&2
   return 1
 }
 
@@ -7203,7 +7203,7 @@ _tsm_guard_timer_alive() {
       cmdline=$(tr '\0' ' ' <"/proc/$pid/cmdline" \
         2>/dev/null || true)
       case $cmdline in
-        *tsm-manager.sh*_guard-rollback*) return 0 ;;
+        *tvm-manager.sh*_guard-rollback*|*tsm-manager.sh*_guard-rollback*) return 0 ;;
         *) return 1 ;;
       esac
       ;;
@@ -7230,10 +7230,10 @@ tsm_guard_audit_check() {
   if ! tsm_guard_status_valid "$status"; then
     case $(tsm_guard_status_class "$status") in
       pending-like)
-        printf '[不一致] guard 状态形似 pending 但损坏（status=%s）。运行 tsm unlock 回滚，或等开机/计时判定自动回滚。\n' \
+        printf '[不一致] guard 状态形似 pending 但损坏（status=%s）。运行 tvm unlock 回滚，或等开机/计时判定自动回滚。\n' \
           "$(tsm_strip_ctrl "$status")" ;;
       confirmed-like)
-        printf '[不一致] guard 状态形似 confirmed 但损坏（status=%s）。核查规则后将 status 修正为 confirmed 再 tsm unlock，或经救援控制台手动恢复。\n' \
+        printf '[不一致] guard 状态形似 confirmed 但损坏（status=%s）。核查规则后将 status 修正为 confirmed 再 tvm unlock，或经救援控制台手动恢复。\n' \
           "$(tsm_strip_ctrl "$status")" ;;
       *)
         printf '[不一致] guard 状态未知或损坏（status=%s）。先核查状态文件，必要时经救援控制台手动恢复。\n' \
@@ -7258,14 +7258,14 @@ tsm_guard_audit_check() {
       printf '[注意] guard 状态为 %s，但 systemd 不可用，锁定不跨重启，重启后规则丢失且无开机兜底。\n' "$status"
       ((rc < 1)) && rc=1
     elif ! tsm_guard_boot_units_ok; then
-      printf '[不一致] guard 状态为 %s，但开机兜底 unit 缺失或内容损坏，重启后锁定/回滚无兜底。运行 tsm confirm 补装或经救援控制台核查。\n' "$status"
+      printf '[不一致] guard 状态为 %s，但开机兜底 unit 缺失或内容损坏，重启后锁定/回滚无兜底。运行 tvm confirm 补装或经救援控制台核查。\n' "$status"
       rc=2
     fi
   fi
   case $status in
     confirmed)
       if ((fw_rc != 0)); then
-        printf '[不一致] guard 状态为 confirmed，但规则集锁定不完整（可能重启后规则丢失）。请重新 tsm lock（先 unlock）或检查开机重应用。\n'
+        printf '[不一致] guard 状态为 confirmed，但规则集锁定不完整（可能重启后规则丢失）。请重新 tvm lock（先 unlock）或检查开机重应用。\n'
         rc=2
       fi
       ;;
@@ -7273,10 +7273,10 @@ tsm_guard_audit_check() {
       deadline=$(tsm_guard_read deadline_epoch 2>/dev/null || true)
       now=$(date +%s)
       if ! tsm_guard_deadline_check "$deadline" "$now"; then
-        printf '[不一致] guard pending 已过期或 deadline 损坏（deadline=%s）但未回滚（计时器可能未武装或已消失）。运行 tsm lock/unlock 将触发回滚，或经救援控制台核查。\n' "${deadline:-未知}"
+        printf '[不一致] guard pending 已过期或 deadline 损坏（deadline=%s）但未回滚（计时器可能未武装或已消失）。运行 tvm lock/unlock 将触发回滚，或经救援控制台核查。\n' "${deadline:-未知}"
         rc=2
       elif ! _tsm_guard_timer_alive; then
-        printf '[不一致] guard pending 未到期，但回滚计时器不存活或无法确认（timer_kind=%s timer_pid=%s），到期无人自动回滚。运行 tsm unlock 回滚，或经救援控制台核查。\n' \
+        printf '[不一致] guard pending 未到期，但回滚计时器不存活或无法确认（timer_kind=%s timer_pid=%s），到期无人自动回滚。运行 tvm unlock 回滚，或经救援控制台核查。\n' \
           "$(tsm_strip_ctrl "$(tsm_guard_read timer_kind 2>/dev/null || true)")" \
           "$(tsm_strip_ctrl "$(tsm_guard_read timer_pid 2>/dev/null || true)")"
         rc=2
@@ -7291,7 +7291,7 @@ tsm_guard_audit_check() {
       ;;
     none|unlocked|rolled-back)
       if ((fw_rc == 0)); then
-        printf '[不一致] 规则集已完整锁定，但 guard 状态为 %s（状态文件可能被删/损坏）。运行 tsm unlock 清理残留锁定规则。\n' "$status"
+        printf '[不一致] 规则集已完整锁定，但 guard 状态为 %s（状态文件可能被删/损坏）。运行 tvm unlock 清理残留锁定规则。\n' "$status"
         rc=2
       fi
       ;;

@@ -48,6 +48,6 @@ jobs:
             --strip-components=1 -C /tmp "shellcheck-${ver}/shellcheck"
           /tmp/shellcheck --version
           /tmp/shellcheck -x --source-path=scripts --severity=warning \
-            run.sh scripts/tsm-manager.sh scripts/tsm-common.sh scripts/lib/*.sh tests/*.sh
+            run.sh scripts/*-manager.sh scripts/tvm-common.sh scripts/lib/*.sh tests/*.sh
       - name: tests
         run: bash tests/check.sh

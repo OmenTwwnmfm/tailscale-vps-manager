@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-BIN=/usr/local/bin/tsm
+BIN=/usr/local/bin/tvm
 
 if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
   echo "[错误] 请使用 root 运行：sudo bash ./run.sh" >&2
@@ -26,8 +26,8 @@ check_path_safe() {
   done
 }
 check_path_safe "$REPO_DIR"
-[[ -f $REPO_DIR/scripts/tsm-manager.sh && ! -L $REPO_DIR/scripts/tsm-manager.sh ]] || exit 1
-check_path_safe "$REPO_DIR/scripts/tsm-manager.sh"
+[[ -f $REPO_DIR/scripts/tvm-manager.sh && ! -L $REPO_DIR/scripts/tvm-manager.sh ]] || exit 1
+check_path_safe "$REPO_DIR/scripts/tvm-manager.sh"
 
 # 路径将嵌入生成的入口脚本，含单引号/控制字符直接拒绝，防注入。
 case $REPO_DIR in
@@ -38,15 +38,15 @@ case $REPO_DIR in
 esac
 install -d -m 755 /usr/local/bin
 install -d -m 700 /etc/tailscale-vps-manager /var/lib/tailscale-vps-manager
-BIN_TMP=$(mktemp /usr/local/bin/.tsm.XXXXXX)
+BIN_TMP=$(mktemp /usr/local/bin/.tvm.XXXXXX)
 trap 'rm -f "$BIN_TMP"' EXIT
 cat >"$BIN_TMP" <<EOF
 #!/usr/bin/env bash
-exec bash '$REPO_DIR/scripts/tsm-manager.sh' "\$@"
+exec bash '$REPO_DIR/scripts/tvm-manager.sh' "\$@"
 EOF
 chmod 755 "$BIN_TMP"
 mv -f "$BIN_TMP" "$BIN"
 trap - EXIT
 echo "[信息] 已安装/修复全局命令：$BIN"
 
-exec bash "$REPO_DIR/scripts/tsm-manager.sh" "$@"
+exec bash "$REPO_DIR/scripts/tvm-manager.sh" "$@"

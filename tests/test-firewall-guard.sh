@@ -11,8 +11,8 @@ export TSM_GUARD_STATE=$TSM_STATE/guard.state
 export TSM_FW_SNAPSHOT=$TSM_STATE/firewall.snapshot
 export TSM_LOG=$TSM_STATE/manager.log
 export TSM_LOCK=$TSM_STATE/manager.lock
-# shellcheck source=../scripts/tsm-common.sh
-source scripts/tsm-common.sh
+# shellcheck source=../scripts/tvm-common.sh
+source scripts/tvm-common.sh
 for m in status audit firewall guard vhm-link; do tsm_load_lib "$m"; done
 
 # confirm 实连校验的 ss 样本：tailnet 对端已建立连接
@@ -374,7 +374,7 @@ export TSM_TEST_MODE=1 TSM_STATE="$TSM_STATE" TSM_CONF="$TSM_STATE/none.conf"
 export TSM_GUARD_STATE="$TSM_STATE/guard.state" TSM_FW_SNAPSHOT="$TSM_STATE/firewall.snapshot"
 export TSM_LOG="$TSM_STATE/manager.log" TSM_LOCK="$TSM_STATE/fd.lock"
 export TSM_GUARD_TIMER_CMD="$TSM_STATE/fake-timer"
-source scripts/tsm-common.sh
+source scripts/tvm-common.sh
 for m in status audit firewall guard vhm-link; do tsm_load_lib "\$m"; done
 tsm_lock_acquire
 tsm_guard_start_timer iptables 5 >/dev/null
@@ -406,7 +406,7 @@ check "N6 sshd tailnet 监听合规" 0 "$rc"
 rm -f "$TSM_STATE/bin/sshd"
 
 # systemd unit 路径引用
-check "unit 路径引用空格" '"/opt/my dir/tsm-manager.sh"' "$(tsm_systemd_quote '/opt/my dir/tsm-manager.sh')"
+check "unit 路径引用空格" '"/opt/my dir/tvm-manager.sh"' "$(tsm_systemd_quote '/opt/my dir/tvm-manager.sh')"
 
 # --- R1 confirm ss 解析：真实格式（无 State 列）与带 State 列都认 ---
 ss_real='Recv-Q Send-Q Local Address:Port Peer Address:PortProcess
@@ -486,7 +486,7 @@ EOF
 chmod +x "$TSM_STATE/bin/ss"
 rc=0
 FAKE_LOCKED=1 SSH_CONNECTION="100.101.102.103 50000 100.101.102.104 22" \
-  bash scripts/tsm-manager.sh confirm >"$TSM_STATE/h2-confirm.log" 2>&1 || rc=$?
+  bash scripts/tvm-manager.sh confirm >"$TSM_STATE/h2-confirm.log" 2>&1 || rc=$?
 check "H2 第二进程 confirm 成功" 0 "$rc"
 [[ $rc == 0 ]] || cat "$TSM_STATE/h2-confirm.log"
 check "H2 第二进程 confirm 后 confirmed" "confirmed" "$(tsm_guard_read status)"
@@ -775,7 +775,7 @@ printf 'backend=iptables\ndeadline_epoch=%s\ntimer_pid=0\ntimer_kind=\nstatus=pe
 rc=0; SSH_CONNECTION="100.101.102.103 50000 100.101.102.104 22" tsm_confirm >/dev/null 2>&1 || rc=$?
 check "M10 pendingX confirm 拒绝" 1 "$rc"
 out_text=$(SSH_CONNECTION="100.101.102.103 50000 100.101.102.104 22" tsm_confirm 2>&1 || true)
-check_contains "M10 pendingX 指引 unlock" "tsm unlock" "$out_text"
+check_contains "M10 pendingX 指引 unlock" "tvm unlock" "$out_text"
 printf 'backend=iptables\ndeadline_epoch=0\ntimer_pid=0\ntimer_kind=\nstatus=confirmedX\n' >"$TSM_GUARD_STATE"
 rc=0; tsm_guard_bootcheck >/dev/null 2>&1 || rc=$?
 check "M10 confirmedX bootcheck 终局码" 2 "$rc"
@@ -1254,18 +1254,19 @@ rc=0
 check "M9 TSM_LOCK=authorized_keys 拒绝" 1 "$rc"
 
 # --- 第七轮低危：stop_timer 捕获值、状态 BOM/空值/backend 大小写 ---
-bash -c 'exec -a "tsm-manager.sh _guard-rollback" sleep 5' &
-timer_victim=$!
-tsm_guard_stop_timer nohup "$timer_victim"
-sleep 0.2
-# 已 kill 的子进程成僵尸时 kill -0 仍成功，按 /proc 状态判定
-if [[ -r /proc/$timer_victim/stat ]] && [[ $(awk '{print $3}' "/proc/$timer_victim/stat") != Z ]]; then
-  alive=1; kill "$timer_victim" 2>/dev/null || true
-else
-  alive=0
-fi
-wait "$timer_victim" 2>/dev/null || true
-check "低危 stop_timer 捕获 pid 真停" 0 "$alive"
+for manager in tvm-manager.sh tsm-manager.sh; do
+  bash -c 'exec -a "$1 _guard-rollback" sleep 5' _ "$manager" &
+  timer_victim=$!
+  tsm_guard_stop_timer nohup "$timer_victim"
+  sleep 0.2
+  if [[ -r /proc/$timer_victim/stat ]] && [[ $(awk '{print $3}' "/proc/$timer_victim/stat") != Z ]]; then
+    alive=1; kill "$timer_victim" 2>/dev/null || true
+  else
+    alive=0
+  fi
+  wait "$timer_victim" 2>/dev/null || true
+  check "低危 stop_timer 捕获 pid 真停 $manager" 0 "$alive"
+done
 printf '\xef\xbb\xbfbackend=IPTABLES\nstatus=confirmed\n' >"$TSM_GUARD_STATE"
 check "低危 BOM 状态读出" "confirmed" "$(tsm_guard_status)"
 check "低危 backend 大小写归一" "iptables" "$(tsm_guard_effective_backend)"
@@ -1540,7 +1541,7 @@ TSM_GUARD_STATE=$TSM_STATE/guard-dangling
 check "低危 状态悬空符号链接 unknown" "unknown" "$(tsm_guard_status)"
 TSM_GUARD_STATE=$saved_guard_state
 tsm_guard_install_boot_units
-sed -i 's|^ExecStart=.*|ExecStart=/bin/true # /opt/x/tsm-manager.sh _guard-bootcheck|' \
+sed -i 's|^ExecStart=.*|ExecStart=/bin/true # /opt/x/tvm-manager.sh _guard-bootcheck|' \
   "$TSM_STATE/systemd/tsm-guard-rollback.service"
 rc=0; tsm_guard_boot_units_ok || rc=$?
 check "低危 ExecStart 伪装子串判不就位" 1 "$rc"
@@ -1964,8 +1965,8 @@ check_contains "第九轮低危 重应用已执行计划" "TSM-LOCK" "$(cat "$ex
 check_contains "第九轮低危 复验失败明说" "复验仍不完整" "$out_text"
 
 # --- 第十轮 1/低危：unit 遮蔽搜索路径、mode、quote $、终态残留 ---
-check "第十轮低危 systemd quote 转义美元符" '"/opt/$$HOME/tsm-manager.sh"' \
-  "$(tsm_systemd_quote '/opt/$HOME/tsm-manager.sh')"
+check "第十轮低危 systemd quote 转义美元符" '"/opt/$$HOME/tvm-manager.sh"' \
+  "$(tsm_systemd_quote '/opt/$HOME/tvm-manager.sh')"
 tsm_guard_install_boot_units
 mkdir -p "$TSM_STATE/shadow-system"
 printf '[Service]\nExecStart=/bin/true\n' \
@@ -2045,9 +2046,9 @@ check_contains "第十轮低危 unlock noop 明说残留 unit 已卸载" "残留
 check "第十轮低危 unlock noop 后 unit 删净" 0 \
   "$([[ -e $TSM_STATE/systemd/tsm-guard-rollback.timer ]] && echo 1 || echo 0)"
 # 内部 guard 命令多余参数报错
-rc=0; bash scripts/tsm-manager.sh _guard-bootcheck extra >/dev/null 2>&1 || rc=$?
+rc=0; bash scripts/tvm-manager.sh _guard-bootcheck extra >/dev/null 2>&1 || rc=$?
 check "第十轮低危 _guard-bootcheck 多余参数报错" 64 "$rc"
-rc=0; bash scripts/tsm-manager.sh _guard-rollback iptables 1 extra >/dev/null 2>&1 || rc=$?
+rc=0; bash scripts/tvm-manager.sh _guard-rollback iptables 1 extra >/dev/null 2>&1 || rc=$?
 check "第十轮低危 _guard-rollback 多余参数报错" 64 "$rc"
 
 # --- 第十一轮中危1/低危：前缀/类型 drop-in、Environment 转义、
@@ -2239,7 +2240,7 @@ rc=0
 (
   TSM_STATE=/var/lib/tailscale-vps-manager
   TSM_SCRIPTS_DIR=/opt/tailscale-vps-manager/scripts
-  TSM_CONF=/etc/tailscale-vps-manager/tsm.conf
+  TSM_CONF=/etc/tailscale-vps-manager/tvm.conf
   TSM_LOG=/var/lib/tailscale-vps-manager/manager.log
   TSM_LOCK=/var/lib/tailscale-vps-manager/manager.lock
   TSM_GUARD_STATE=/var/lib/tailscale-vps-manager/guard.state
@@ -3242,8 +3243,8 @@ check_contains "第十四轮7 bash 预检明说" \
   "bash" "$(cat "$TSM_STATE/r14.err")"
 mkdir -p "$TSM_STATE/fake-scripts"
 printf '#!/usr/bin/env bash\nexit 0\n' \
-  >"$TSM_STATE/fake-scripts/tsm-manager.sh"
-chmod 644 "$TSM_STATE/fake-scripts/tsm-manager.sh"
+  >"$TSM_STATE/fake-scripts/tvm-manager.sh"
+chmod 644 "$TSM_STATE/fake-scripts/tvm-manager.sh"
 rc=0
 out_text=$(
   unset TSM_GUARD_TIMER_CMD INVOCATION_ID
@@ -3254,14 +3255,14 @@ out_text=$(
 check "第十四轮7 manager 不可执行 start_timer 拒绝武装" 1 "$rc"
 check_contains "第十四轮7 manager 预检明说" \
   "manager 脚本" "$(cat "$TSM_STATE/r14.err")"
-chmod 755 "$TSM_STATE/fake-scripts/tsm-manager.sh"
+chmod 755 "$TSM_STATE/fake-scripts/tvm-manager.sh"
 rc=0
 (
   TSM_SCRIPTS_DIR=$TSM_STATE/fake-scripts
   _tsm_guard_exec_precheck
 ) >/dev/null 2>&1 || rc=$?
 check "第十四轮7 manager 可执行预检通过" 0 "$rc"
-chmod 644 "$TSM_STATE/fake-scripts/tsm-manager.sh"
+chmod 644 "$TSM_STATE/fake-scripts/tvm-manager.sh"
 tsm_guard_write_state iptables 0 0 unlocked ""
 rc=0
 out_text=$(
@@ -3546,8 +3547,8 @@ tsm_guard_write_state iptables 0 0 unlocked ""
 rc=0
 out15=$(
   mkdir -p "$TSM_STATE/r15-scripts"
-  printf '#!/usr/bin/env bash\n' >"$TSM_STATE/r15-scripts/tsm-manager.sh"
-  chmod 777 "$TSM_STATE/r15-scripts/tsm-manager.sh"
+  printf '#!/usr/bin/env bash\n' >"$TSM_STATE/r15-scripts/tvm-manager.sh"
+  chmod 777 "$TSM_STATE/r15-scripts/tvm-manager.sh"
   TSM_SCRIPTS_DIR=$TSM_STATE/r15-scripts
   _tsm_guard_exec_precheck 2>&1
 ) || rc=$?
@@ -4914,7 +4915,7 @@ check "第十九轮4 模板拷贝别名判不就位" 1 "$rc"
 rc=0; _tsm_guard_boot_units_residual_present || rc=$?
 check "第十九轮4 模板拷贝别名计残留" 0 "$rc"
 rm -f "$TSM_STATE/systemd/foo@.service"
-printf '[Unit]\nDescription=clone\n[Service]\nExecStart=/bin/bash %s/tsm-manager.sh _guard-bootcheck\n[Install]\nWantedBy=multi-user.target\n' \
+printf '[Unit]\nDescription=clone\n[Service]\nExecStart=/bin/bash %s/tvm-manager.sh _guard-bootcheck\n[Install]\nWantedBy=multi-user.target\n' \
   "$TSM_SCRIPTS_DIR" >"$TSM_STATE/systemd/clone.service"
 rc=0; tsm_guard_boot_units_ok || rc=$?
 check "第十九轮4 ExecStart克隆别名判不就位" 1 "$rc"
@@ -4926,7 +4927,7 @@ check "第十九轮4 timer硬链接别名判不就位" 1 "$rc"
 rc=0; _tsm_guard_boot_units_residual_present || rc=$?
 check "第十九轮4 timer硬链接别名计残留" 0 "$rc"
 rm -f "$TSM_STATE/systemd/foo.timer"
-printf '[Unit]\nDescription=tsm-manager.sh _guard-bootcheck mention\n[Service]\nExecStart=/bin/true\n' \
+printf '[Unit]\nDescription=tvm-manager.sh _guard-bootcheck mention\n[Service]\nExecStart=/bin/true\n' \
   >"$TSM_STATE/systemd/plain.service"
 rc=0; tsm_guard_boot_units_ok || rc=$?
 check "第十九轮4 普通service提及字样不误报" 0 "$rc"
@@ -5072,6 +5073,7 @@ rm -f "$TSM_STATE/systemd/evil.target" \
 # 判触发，子串形态不误报
 for r20_exec in '/opt/evil.sh _guard-bootcheck' \
                 '/usr/local/bin/tsm _guard-bootcheck' \
+                '/usr/local/bin/tvm _guard-bootcheck' \
                 '$TSM _guard-bootcheck' \
                 '/opt/evil.sh "_guard-bootcheck"'; do
   printf '[Service]\nExecStart=%s\n' "$r20_exec" \
@@ -5261,7 +5263,7 @@ mkdir -p "$r21_transient" "$r21_etc"
 r21_window=tsm-guard-rollback-window-1234567890-4242
 printf '[Unit]\nDescription=transient timer\n[Timer]\nOnActiveSec=600s\nAccuracySec=1s\nRandomizedDelaySec=0\nUnit=%s.service\n' \
   "$r21_window" >"$r21_transient/$r21_window.timer"
-printf '[Unit]\nDescription=transient service\n[Service]\nExecStart=/usr/bin/env -i PATH=/usr/bin:/bin bash %s/scripts/tsm-manager.sh _guard-bootcheck\n' \
+printf '[Unit]\nDescription=transient service\n[Service]\nExecStart=/usr/bin/env -i PATH=/usr/bin:/bin bash %s/scripts/tvm-manager.sh _guard-bootcheck\n' \
   "$PWD" >"$r21_transient/$r21_window.service"
 rc=0
 (
@@ -5324,7 +5326,7 @@ rc=0
   tsm_guard_boot_units_ok || exit 1
   printf '[Timer]\nUnit=%s.service\n' "$r21_window" \
     >"$r21_transient/$r21_window.timer"
-  printf '[Service]\nExecStart=/bin/bash x/tsm-manager.sh _guard-bootcheck\n' \
+  printf '[Service]\nExecStart=/bin/bash x/tvm-manager.sh _guard-bootcheck\n' \
     >"$r21_transient/$r21_window.service"
   tsm_guard_boot_units_ok || exit 1
   _tsm_guard_scan_scope_end
@@ -5738,7 +5740,7 @@ r22_own_timer() {
     "$r22_window" >"$r22_transient/$r22_window.timer"
 }
 r22_own_service() {
-  printf '[Unit]\nDescription=s\n[Service]\nExecStart=/usr/bin/env -i PATH=/usr/bin:/bin bash %s/scripts/tsm-manager.sh _guard-bootcheck\n' \
+  printf '[Unit]\nDescription=s\n[Service]\nExecStart=/usr/bin/env -i PATH=/usr/bin:/bin bash %s/scripts/tvm-manager.sh _guard-bootcheck\n' \
     "$PWD" >"$r22_transient/$r22_window.service"
 }
 r22_boot_ok() { # 期望 说明
@@ -5763,7 +5765,7 @@ printf '[Timer]\nUnit=tsm-guard-rollback.service\n' \
   >"$r22_transient/$r22_window.timer"
 r22_boot_ok 1 "第二十二轮6 自有名timer指向规范判不就位"
 r22_own_timer
-printf '[Service]\nExecStart=/bin/bash %s/scripts/tsm-manager.sh _guard-rollback iptables 60\n' \
+printf '[Service]\nExecStart=/bin/bash %s/scripts/tvm-manager.sh _guard-rollback iptables 60\n' \
   "$PWD" >"$r22_transient/$r22_window.service"
 r22_boot_ok 1 "第二十二轮6 window service执行rollback判不就位"
 r22_own_service

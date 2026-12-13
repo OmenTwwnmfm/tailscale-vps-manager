@@ -1,5 +1,5 @@
 # tailscale-vps-manager 配置示例
-# 复制到 /etc/tailscale-vps-manager/tsm.conf（root:600）后按需修改。
+# 复制到 /etc/tailscale-vps-manager/tvm.conf（root:600）后按需修改。
 # 只接受下列白名单键=值，不执行任意代码。
 
 # 防火墙后端：auto | iptables | nftables

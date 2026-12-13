@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.0.0 快捷命令更名（2026-12-13，版本号不变）
+
+- 全局快捷命令改为 `tvm`，同步更新帮助、运行提示和文档示例。已有安装更新仓库后运行 `sudo bash ./run.sh help` 即可安装新入口。
+- 主入口、公共库和配置模板分别更名为 `scripts/tvm-manager.sh`、`scripts/tvm-common.sh` 和 `scripts/tvm.conf.example`；加载检查、回滚启动、测试和 CI 同步更新。
+- 新安装默认配置为 `/etc/tailscale-vps-manager/tvm.conf`；新文件不存在时继续读取旧 `tsm.conf`，显式 `TSM_CONF` 覆盖保持有效。旧脚本路径保留受信任转发入口，旧版 systemd 服务和现有 `tsm` 快捷命令仍可启动；旧/新回滚进程和 transient unit 形态均可识别。
+- 状态、防火墙表链、systemd 单元和 WebDAV 用户/数据目录名称保持兼容；安装器不删除已有的 `tsm` 入口，也不再创建该入口。
+
 ## v0.0.0 审计问题修复（2026-12-13，版本号不变）
 
 - Tailscale 密钥过期：兼容上游关闭过期后省略 `Self.KeyExpiry` 的 JSON。仅在状态为 Running、Online 且含有效 tailnet IP 时归一化为已关闭；显式 null/空值、类型异常、有限过期时间及不完整状态仍拒绝锁网。

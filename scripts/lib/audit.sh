@@ -8,7 +8,7 @@
 # 换行 comment 可在文本渲染里藏一整段伪造规则，行文本解析
 # 信息论上不可区分，必须两种渲染对照（见 _tsm_ipt_save_crosscheck
 # 与 _tsm_nft_json_crosscheck）。
-# 由 tsm-common.sh 加载，不要单独执行。
+# 由 tvm-common.sh 加载，不要单独执行。
 
 # IPv4-mapped 地址剥出内嵌 IPv4（第十八轮 7）：dotted 形
 # ::ffff:100.64.0.1 与 hex 形 ::ffff:6440:1（及全展开
@@ -3949,7 +3949,7 @@ tsm_audit_fw_rules_check() {
     printf 'WARN\t提示：存在保留的空链%s（他人规则引用，无锁定效果）；重新锁网前请核查后手动删除。\n' "$exempt_notes"
   fi
   if ((hold_seen)); then
-    bad_msgs+=("存在活动 TSM-HOLD 残留（重应用中断或未撤 hold），锁定状态不可信。运行 tsm unlock 清理，或等开机重应用完成后再审计。")
+    bad_msgs+=("存在活动 TSM-HOLD 残留（重应用中断或未撤 hold），锁定状态不可信。运行 tvm unlock 清理，或等开机重应用完成后再审计。")
   fi
   if ((${#bad_msgs[@]} > 0)) && ((lock_exists == 0 && input_jump_count == 0)); then
     local m0
@@ -3958,7 +3958,7 @@ tsm_audit_fw_rules_check() {
   fi
   if ((lock_exists == 0 && input_jump_count == 0)); then
     if [[ $input_policy == DROP ]]; then
-      printf 'WARN\t未锁网：INPUT 无 TSM-LOCK 跳转但策略为 DROP（可能是锁定残留，也可能是管理员策略）。确认是残留时运行 tsm unlock 清理。\n'
+      printf 'WARN\t未锁网：INPUT 无 TSM-LOCK 跳转但策略为 DROP（可能是锁定残留，也可能是管理员策略）。确认是残留时运行 tvm unlock 清理。\n'
     else
       printf 'WARN\t未锁网：INPUT 无 TSM-LOCK 跳转，公网入站未被本项目锁定。\n'
     fi
@@ -4369,10 +4369,10 @@ tsm_audit_nft_rules_check() {
   done
 
   if ((hold_table_seen)); then
-    bad_msgs+=("存在 table inet tsmhold 残留（重应用中断或未撤 hold），锁定状态不可信。运行 tsm unlock 清理，或等开机重应用完成后再审计。")
+    bad_msgs+=("存在 table inet tsmhold 残留（重应用中断或未撤 hold），锁定状态不可信。运行 tvm unlock 清理，或等开机重应用完成后再审计。")
   fi
   if ((table_dormant)); then
-    bad_msgs+=("table inet tsm 带 flags dormant：基链未注册、锁定规则不求值，锁定不完整（假锁）。等开机重应用在 hold 保护下删表重建，或运行 tsm unlock 后重新 lock。")
+    bad_msgs+=("table inet tsm 带 flags dormant：基链未注册、锁定规则不求值，锁定不完整（假锁）。等开机重应用在 hold 保护下删表重建，或运行 tvm unlock 后重新 lock。")
   fi
   if ((table_seen == 0)); then
     if ((${#bad_msgs[@]} > 0)); then

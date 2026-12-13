@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # 与 vaultwarden-hardening-manager（vhm）只读联动校验：
 # 检测 vhm 安装与版本、校验 sshd / 1Panel 面板绑定地址。
-# 只读状态、给修复指引，绝不代改 vhm 或 sshd 配置。由 tsm-common.sh 加载。
+# 只读状态、给修复指引，绝不代改 vhm 或 sshd 配置。由 tvm-common.sh 加载。
 
 # tsm_vhm_detect -> 输出 vhm 版本或空
 tsm_vhm_detect() {

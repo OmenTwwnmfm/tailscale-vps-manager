@@ -6,8 +6,8 @@ export TSM_TEST_MODE=1
 TSM_STATE=$(mktemp -d)
 export TSM_STATE
 export TSM_CONF=$TSM_STATE/none.conf
-# shellcheck source=../scripts/tsm-common.sh
-source scripts/tsm-common.sh
+# shellcheck source=../scripts/tvm-common.sh
+source scripts/tvm-common.sh
 for m in audit firewall vhm-link; do tsm_load_lib "$m"; done
 TSM_CLOUDFLARED_CONF=$TSM_STATE/no-cloudflared.yml
 

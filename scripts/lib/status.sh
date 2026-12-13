@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # 状态体检：Tailscale / cloudflared / WebDAV 的只读状态读取。
-# 工具不存在时明确报「未安装」，不崩溃。由 tsm-common.sh 加载。
+# 工具不存在时明确报「未安装」，不崩溃。由 tvm-common.sh 加载。
 
 # 输出 TSV 键值：installed, backend_state, dns_name, tailnet_ip, tags,
 # key_expiry, magic_dns。tailscale 不存在时 installed=0。

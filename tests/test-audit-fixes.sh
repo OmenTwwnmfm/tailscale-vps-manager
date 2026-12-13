@@ -5,8 +5,8 @@ export TSM_TEST_MODE=1
 TSM_STATE=$(mktemp -d)
 export TSM_STATE TSM_CONF=$TSM_STATE/none.conf
 trap 'rm -f "$TSM_STATE/bin/tailscale" "$TSM_STATE/bin/sshd" "$TSM_STATE/bin/ss"; rmdir "$TSM_STATE/bin" "$TSM_STATE"' EXIT
-# shellcheck source=../scripts/tsm-common.sh
-source scripts/tsm-common.sh
+# shellcheck source=../scripts/tvm-common.sh
+source scripts/tvm-common.sh
 for module in status audit vhm-link; do tsm_load_lib "$module"; done
 
 fail=0

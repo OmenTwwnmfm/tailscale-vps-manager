@@ -3,7 +3,7 @@
 # 配置生成、ACL 模板、磁盘检查。不联动任何备份工具，输出通用地址。
 # 凭据走 htpasswd 文件（独立目录 /etc/tsm-webdav，640
 # root:tsm-webdav），不进进程参数、不写明文进仓库。
-# 由 tsm-common.sh 加载。
+# 由 tvm-common.sh 加载。
 
 # ACL 模板：管理面 + WebDAV。合并进 tailnet 策略前按实际端口调整。
 tsm_acl_templates() {
@@ -155,12 +155,12 @@ tsm_webdav_plan() {
   chown root:tsm-webdav /etc/tsm-webdav/webdav.htpasswd
   chmod 640 /etc/tsm-webdav/webdav.htpasswd
   # htpasswd 不放 /etc/tailscale-vps-manager（第八轮审计 10）：
-  # 该目录是 allowed_signers 与 tsm.conf 所在，须保持 root:700
+  # 该目录是 allowed_signers 与 tvm.conf（兼容 tsm.conf）所在，须保持 root:700
   # （信任文件父目录要求），改 750 会让签名更新信任检查失败，
   # 保持 700 时专用用户又无法穿越到其子目录读 htpasswd。
   # 独立目录 /etc/tsm-webdav 750 root:tsm-webdav、文件 640
   # root:tsm-webdav：专用用户能穿越并只读 htpasswd，不能改
-  # 凭据，也读不到 allowed_signers 与 tsm.conf。
+  # 凭据，也读不到 allowed_signers 与管理器配置。
 
 systemd 单元示例（/etc/systemd/system/tsm-webdav.service）：
   [Unit]
