@@ -123,12 +123,15 @@ tsm_guard_write_state() {
 }
 }
 _install_write_state_wrapper
-_tsm_confirm_process_start_epoch() { printf '%s' $(( $(date +%s) + 5 )); }
-_tsm_confirm_process_starttime_ticks() {
-  local t
-  t=$(_tsm_guard_lock_uptime_ticks_now)
-  printf '%s' $((t + 1000))
+_install_confirm_process_fixture() {
+  _tsm_confirm_process_start_epoch() { printf '%s' $(( $(date +%s) + 5 )); }
+  _tsm_confirm_process_starttime_ticks() {
+    local fixture_ticks
+    fixture_ticks=$(_tsm_guard_lock_uptime_ticks_now)
+    printf '%s' $((fixture_ticks + 1000))
+  }
 }
+_install_confirm_process_fixture
 
 fail=0
 check() {
@@ -1099,7 +1102,7 @@ rc=0
 out_text=$(
   # 前文覆写过前置条件为假实现，重载 status.sh 恢复真实函数
   source scripts/lib/status.sh
-  tsm_have() { case $1 in python3) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+  tsm_have() { [[ $1 != python3 ]] && command -v "$1" >/dev/null 2>&1; }
   tsm_tailscale_lock_preconditions 2>&1
 ) || rc=$?
 check "M5 无 python3 前置校验拒绝" 1 "$rc"
@@ -1111,6 +1114,16 @@ source scripts/lib/guard.sh
 # 第三十一轮：重载覆盖了 write_state wrapper，重新安装
 # （手工 pending/confirmed 夹具完整证据口径）。
 _install_write_state_wrapper
+_install_confirm_process_fixture
+fixture_lock_ticks=$(_tsm_guard_lock_uptime_ticks_now)
+fixture_process_ticks=$(_tsm_confirm_process_starttime_ticks 2147483647 || true)
+check "重载后 sshd starttime 夹具恢复" 1 \
+  "$([[ $fixture_process_ticks =~ ^[0-9]+$ &&
+        $fixture_process_ticks -gt $fixture_lock_ticks ]] && echo 1 || echo 0)"
+fixture_process_epoch=$(_tsm_confirm_process_start_epoch 2147483647 || true)
+check "重载后 sshd epoch 夹具恢复" 1 \
+  "$([[ $fixture_process_epoch =~ ^[0-9]+$ &&
+        $fixture_process_epoch -ge $(date +%s) ]] && echo 1 || echo 0)"
 rc=0; FAKE_LOCKED=1 tsm_guard_lock_intact iptables || rc=$?
 check "M11 lock_intact 锁定完整" 0 "$rc"
 rc=0; FAKE_LOCKED=0 tsm_guard_lock_intact iptables || rc=$?
@@ -1819,6 +1832,7 @@ out_text=$(
   SSH_CONNECTION="100.101.102.103 50000 100.101.102.104 22" tsm_confirm 2>&1
 ) || rc=$?
 check "第九轮1 confirm 补装损坏 unit 后确认" 0 "$rc"
+if ((rc != 0)); then printf '%s\n' "$out_text"; fi
 check_contains "第九轮1 confirm 成功文案" "锁网已确认生效" "$out_text"
 check "第九轮1 confirm 后 confirmed" "confirmed" "$(tsm_guard_read status)"
 rc=0; tsm_guard_boot_units_ok || rc=$?

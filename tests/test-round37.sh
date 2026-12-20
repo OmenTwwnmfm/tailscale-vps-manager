@@ -232,11 +232,12 @@ check "37 chmod窗口timer未覆盖" 777 \
 # --- 3/4) 边界与文档口径披露 ---
 check "37 guard注释明说mv窗口不可消除" 1 \
   "$(( $(grep -c '不可消除' scripts/lib/guard.sh) >= 1 ))"
-check "37 CONTRIBUTING断言量级时长更新" 1 \
-  "$(( $(grep -c '25-28 分钟（环境相关，4500 断言量级）' \
+check "37 CONTRIBUTING披露环境相关断言计数" 1 \
+  "$(( $(grep -c '断言数随环境变化' \
     CONTRIBUTING.md) >= 1 ))"
-check "37 ci.yml断言量级时长更新" 1 \
-  "$(( $(grep -c '25-28 分钟（4500 断言量级）' \
-    .github/workflows/ci.yml) >= 1 ))"
+ci_timeout=$(sed -nE 's/^    timeout-minutes: ([0-9]+)$/\1/p' \
+  .github/workflows/ci.yml)
+check "37 ci.yml完整套件超时预算" 1 \
+  "$([[ $ci_timeout =~ ^[0-9]+$ && $ci_timeout -ge 90 ]] && echo 1 || echo 0)"
 
 exit "$fail"
