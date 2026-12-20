@@ -4,6 +4,14 @@ Zero-public-port manager for a VPS: the management plane (SSH + 1Panel dashboard
 
 > Status: **v0.2.0 experimental (first public release (0.1.0 folded into 0.2.0 before tagging), pre-release / not yet verified on real machines; until it is tagged, `main` is the reference)**. This is an English summary — **the Chinese [README.md](README.md) is authoritative**; if the two disagree, follow the Chinese text. Security reports: [SECURITY.md](SECURITY.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Main menu
+
+![TVM v0.2.0 main menu preview (demo state, generated from the real menu)](docs/menu-preview.svg)
+
+The image shows **demo state**, not a real-server screenshot. It is generated from the real menu renderer, `VERSION` and the runtime version label, without reading server configuration or changing firewall rules. After menu/version changes, run `python3 tools/generate-menu-preview.py`; `python3 -B tools/generate-menu-preview.py --check` and the tests detect stale previews.
+
+Same language as the sibling vbm/vhm projects: boxed sections, a persistent status line, the next step marked, read-only actions separated from changes, two-digit numbering (one- and two-digit input equivalent). Sections: `01 · View (read-only)` [01]–[07], `02 · Full setup wizard` [08] one-click full setup / [09] Tailscale install, login & configure / [10] bind SSH to the tailnet / [11] bind 1Panel to the tailnet / [12] Cloudflare Tunnel install & configure / [13] public-app ingress, `03 · Lock-down flow (changes firewall)` [14] lock / [15] confirm / [16] unlock, `04 · Maintenance` [17] repair / [18] uninstall, [00] exit. Single items enter their step independently; [08] runs the whole chain. The status line follows the guard state (pending shows the rollback countdown and points to [15]; confirmed shows the backend; a corrupt state says so instead of guessing). Subcommands (`status`/`audit`/`lock`/`confirm`/`unlock`/`repair`/`uninstall`, …) are unchanged.
+
 ## How it works
 
 ```
@@ -19,14 +27,6 @@ Locking switches the firewall (iptables or nftables, including Docker published-
 ## Quick start (zero background)
 
 From a fresh Ubuntu/Debian VPS to zero public inbound ports: (0) verify the provider rescue console/VNC opens — your back door; (1) install the Tailscale app on your phone/computer and sign in; (2) install tvm on the server (`git clone` to `/opt/tailscale-vps-manager`, `sudo bash ./run.sh help`); (3) run the one-shot wizard `sudo tvm setup all` and press Enter through recommended defaults (only dangerous confirmations need typing `yes`; `s` skips optional steps; only typing `0` exits/returns, errors stay on the current step for retry, progress is saved and resumable); after locking, open a **new** SSH connection over the tailnet and run `sudo --preserve-env=SSH_CONNECTION tvm confirm` (otherwise it auto-rolls back); (4) verify with `sudo tvm audit` plus an external port scan. FAQ: expired auth link → retry with `r` on the same step; locked out → wait for rollback or rescue-console `sudo tvm unlock`; confirm rejected → it must be a connection created after locking; panel unreachable → use the tailnet address; wizard interrupted → re-run `sudo tvm setup all`. Full details in the Chinese README (authoritative).
-
-## Main menu
-
-![TVM v0.2.0 main menu preview (demo state, generated from the real menu)](docs/menu-preview.svg)
-
-The image shows **demo state**, not a real-server screenshot. It is generated from the real menu renderer, `VERSION` and the runtime version label, without reading server configuration or changing firewall rules. After menu/version changes, run `python3 tools/generate-menu-preview.py`; `python3 -B tools/generate-menu-preview.py --check` and the tests detect stale previews.
-
-Same language as the sibling vbm/vhm projects: boxed sections, a persistent status line, the next step marked, read-only actions separated from changes, two-digit numbering (one- and two-digit input equivalent). Sections: `01 · View (read-only)` [01]–[07], `02 · Full setup wizard` [08] one-click full setup / [09] Tailscale install, login & configure / [10] bind SSH to the tailnet / [11] bind 1Panel to the tailnet / [12] Cloudflare Tunnel install & configure / [13] public-app ingress, `03 · Lock-down flow (changes firewall)` [14] lock / [15] confirm / [16] unlock, `04 · Maintenance` [17] repair / [18] uninstall, [00] exit. Single items enter their step independently; [08] runs the whole chain. The status line follows the guard state (pending shows the rollback countdown and points to [15]; confirmed shows the backend; a corrupt state says so instead of guessing). Subcommands (`status`/`audit`/`lock`/`confirm`/`unlock`/`repair`/`uninstall`, …) are unchanged.
 
 ## Maintainer signing public key
 

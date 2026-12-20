@@ -27,6 +27,15 @@
 >
 > English summary: [README.en.md](README.en.md)（以中文 README 为准）。安全报告见 [SECURITY.md](SECURITY.md)，贡献见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
+## 主菜单预览
+
+与同系列 vbm/vhm 同一语言：框线分区、状态行常驻顶部、下一步可见、只读与变更分离、两位数编号（一位/两位数等价）。
+
+![TVM v0.2.0 主菜单预览（示例状态，从真实菜单代码生成）](docs/menu-preview.svg)
+
+图中为 v0.2.0 experimental 的**示例状态**，不是服务器实测截图。预览由真实菜单渲染代码、`VERSION` 与运行时版本标签自动生成，不读取服务器配置、不执行锁网操作。菜单或版本变更后运行 `python3 tools/generate-menu-preview.py` 更新图片；`python3 -B tools/generate-menu-preview.py --check` 与测试会检查图片是否过期。
+
+状态行随 guard 状态变化：pending 时显示回滚倒计时并把下一步指向 [15] 确认；confirmed 时显示后端；状态损坏明说无法判定，不猜未锁。子命令（`status`/`audit`/`lock`/`confirm`/`unlock`/`repair`/`uninstall` 等）与菜单等价，脚本化调用不受编号影响。
 
 ## 0 基础快速开始
 
@@ -95,16 +104,6 @@ sudo tvm audit
 ```
 
 与同系列项目的关系：vaultwarden-hardening-manager（vhm）管主机层加固，本项目管网络层，**只读联动校验、不改 vhm 配置**；WebDAV 只提供通用地址，不联动任何备份工具。
-
-## 主菜单预览
-
-与同系列 vbm/vhm 同一语言：框线分区、状态行常驻顶部、下一步可见、只读与变更分离、两位数编号（一位/两位数等价）。
-
-![TVM v0.2.0 主菜单预览（示例状态，从真实菜单代码生成）](docs/menu-preview.svg)
-
-图中为 v0.2.0 experimental 的**示例状态**，不是服务器实测截图。预览由真实菜单渲染代码、`VERSION` 与运行时版本标签自动生成，不读取服务器配置、不执行锁网操作。菜单或版本变更后运行 `python3 tools/generate-menu-preview.py` 更新图片；`python3 -B tools/generate-menu-preview.py --check` 与测试会检查图片是否过期。
-
-状态行随 guard 状态变化：pending 时显示回滚倒计时并把下一步指向 [15] 确认；confirmed 时显示后端；状态损坏明说无法判定，不猜未锁。子命令（`status`/`audit`/`lock`/`confirm`/`unlock`/`repair`/`uninstall` 等）与菜单等价，脚本化调用不受编号影响。
 
 ## 维护者签名公钥
 
