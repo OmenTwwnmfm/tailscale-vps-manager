@@ -24,6 +24,63 @@ tsm_fw_backend() {
   else echo none; fi
 }
 
+# Docker 自定义网络网桥枚举（第二十五轮中危 5）：只认
+# br-<12 位小写十六进制>（Docker 网桥命名形态），此前
+# br-+ / br-* 通配会放行任意 br- 前缀接口（他人自建
+# 网桥/伪造接口名同样 RETURN/ACCEPT）。iptables/nft
+# 通配无法表达长度约束，改为锁网时枚举现存网桥逐条
+# 生成规则；锁后新建的 Docker 网络网桥不在放行集内，
+# 其转发被 DROP（fail-closed），tvm repair 重应用可
+# 纳入。测试模式可用 TSM_DOCKER_BRIDGES 注入夹具，
+# 注入值同样逐个过形态校验。
+tsm_docker_bridges() {
+  local name path
+  if tsm_test_mode && [[ -n ${TSM_DOCKER_BRIDGES:-} ]]; then
+    for name in $TSM_DOCKER_BRIDGES; do
+      [[ $name =~ ^br-[0-9a-f]{12}$ ]] && printf '%s\n' "$name"
+    done
+    return 0
+  fi
+  for path in /sys/class/net/br-*; do
+    [[ -e $path ]] || continue
+    name=${path##*/}
+    [[ $name =~ ^br-[0-9a-f]{12}$ ]] && printf '%s\n' "$name"
+  done
+  return 0
+}
+
+# 自定义名网桥枚举（第二十七轮中危 6）：Docker 网络
+# 用 com.docker.network.bridge.name 指定自定义名
+# （mybr0 等）时接口不是 br-<12hex>，不在放行集内、
+# 转发被 DROP（fail-closed），此前无任何提示，用户
+# 只看到容器断网。枚举全部 bridge 接口中未被识别
+# 者（docker0/br-<12hex> 之外）供 lock 警告给出路：
+# 不自动放行任意网桥（伪造接口名同样可冒充），
+# 出路是重建网络去掉自定义名让 Docker 分配
+# br-<12hex> 后 tvm repair 纳入，或接受该网络
+# 转发被锁。测试模式可用 TSM_CUSTOM_BRIDGES 注入。
+tsm_custom_bridges() {
+  local name path
+  if tsm_test_mode && [[ -n ${TSM_CUSTOM_BRIDGES+x} ]]; then
+    for name in $TSM_CUSTOM_BRIDGES; do
+      [[ $name =~ ^[A-Za-z0-9_.-]+$ ]] &&
+        printf '%s\n' "$name"
+    done
+    return 0
+  fi
+  for path in /sys/class/net/*; do
+    [[ -d $path/bridge ]] || continue
+    name=${path##*/}
+    case $name in
+      docker0|lo|tailscale0|virbr*|podman*|cni-podman*)
+        continue ;;
+    esac
+    [[ $name =~ ^br-[0-9a-f]{12}$ ]] && continue
+    printf '%s\n' "$name"
+  done
+  return 0
+}
+
 # 删除含引号参数的自有跳转行计划行（第十八轮 8 + 第十九
 # 轮 6）：comment 同形伪造/合法带 comment 的 -A INPUT -j
 # TSM-LOCK 等关键行审计判 BAD 且不计数（audit.sh），精确
@@ -45,6 +102,30 @@ _tsm_fw_delete_quoted_jump_line() { # ipt 父链 目标链
     "$1" "$2"
 }
 
+# tailnet 放行规则行（第四十一轮白名单维度）：生效
+# 集为空生成旧形态全端口行；非空逐端口 TCP 行。
+# $1=iptables|ip6tables|nft $2=链（TSM-LOCK/TSM-FWD/
+# input/forward）
+_tsm_fw_tailnet_rules() {
+  local kind=$1 chain=$2 ports port
+  # 读路径校验失败不生成规则（第四十五轮追加1）：
+  # 伪造集 token 不得拼进 eval 计划行。
+  ports=$(tsm_tailnet_ports_effective) || return 1
+  if [[ -z $ports ]]; then
+    case $kind in
+      nft) printf 'nft add rule inet tsm %s iifname "tailscale0" accept\n' "$chain" ;;
+      *) printf '%s -w 5 -A %s -i tailscale0 -j ACCEPT\n' "$kind" "$chain" ;;
+    esac
+    return 0
+  fi
+  for port in $ports; do
+    case $kind in
+      nft) printf 'nft add rule inet tsm %s iifname "tailscale0" tcp dport %s accept\n' "$chain" "$port" ;;
+      *) printf '%s -w 5 -A %s -i tailscale0 -p tcp --dport %s -j ACCEPT\n' "$kind" "$chain" "$port" ;;
+    esac
+  done
+}
+
 # 单个地址族的 iptables 锁网计划。$1=iptables|ip6tables
 _tsm_fw_plan_ipt_family() {
   local ipt=$1
@@ -52,8 +133,8 @@ _tsm_fw_plan_ipt_family() {
 $ipt -w 5 -N TSM-LOCK 2>/dev/null || $ipt -w 5 -F TSM-LOCK
 $ipt -w 5 -A TSM-LOCK -i lo -j ACCEPT
 $ipt -w 5 -A TSM-LOCK -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-$ipt -w 5 -A TSM-LOCK -i tailscale0 -j ACCEPT
 EOF
+  _tsm_fw_tailnet_rules "$ipt" TSM-LOCK || return 1
   if [[ $ipt == iptables ]]; then
     echo "$ipt -w 5 -A TSM-LOCK -p udp --sport 67 --dport 68 -j ACCEPT"
   else
@@ -76,7 +157,7 @@ EOF
 while $ipt -w 5 -C INPUT -j TSM-LOCK 2>/dev/null; do $ipt -w 5 -D INPUT -j TSM-LOCK || return 1; done
 $ipt -w 5 -I INPUT 1 -j TSM-LOCK
 $ipt -w 5 -P INPUT DROP
-$ipt -w 5 -N DOCKER-USER 2>/dev/null || true
+$ipt -w 5 -N DOCKER-USER 2>/dev/null || $ipt -w 5 -S DOCKER-USER >/dev/null
 EOF
   _tsm_fw_delete_quoted_jump_line "$ipt" FORWARD DOCKER-USER
   cat <<EOF
@@ -85,9 +166,16 @@ $ipt -w 5 -I FORWARD 1 -j DOCKER-USER
 $ipt -w 5 -N TSM-FWD 2>/dev/null || $ipt -w 5 -F TSM-FWD
 $ipt -w 5 -A TSM-FWD -i lo -j ACCEPT
 $ipt -w 5 -A TSM-FWD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-$ipt -w 5 -A TSM-FWD -i tailscale0 -j ACCEPT
+EOF
+  _tsm_fw_tailnet_rules "$ipt" TSM-FWD || return 1
+  cat <<EOF
 $ipt -w 5 -A TSM-FWD -i docker0 -j RETURN
-$ipt -w 5 -A TSM-FWD -i br-+ -j RETURN
+EOF
+  local _br
+  while IFS= read -r _br; do
+    [[ -n $_br ]] && echo "$ipt -w 5 -A TSM-FWD -i $_br -j RETURN"
+  done <<<"$(tsm_docker_bridges)"
+  cat <<EOF
 $ipt -w 5 -A TSM-FWD -j DROP
 EOF
   _tsm_fw_delete_quoted_jump_line "$ipt" DOCKER-USER TSM-FWD
@@ -104,9 +192,9 @@ tsm_fw_plan() {
   local backend=$1
   case $backend in
     iptables)
-      _tsm_fw_plan_ipt_family iptables
+      _tsm_fw_plan_ipt_family iptables || return 1
       if tsm_have ip6tables; then
-        _tsm_fw_plan_ipt_family ip6tables
+        _tsm_fw_plan_ipt_family ip6tables || return 1
       elif tsm_ipv6_enabled; then
         echo '# 警告：本机启用了 IPv6 但无 ip6tables，IPv6 入站无法锁定，tvm lock 将拒绝执行。'
       fi
@@ -121,7 +209,9 @@ nft 'add chain inet tsm input { type filter hook input priority -10; policy drop
 nft flush chain inet tsm input
 nft add rule inet tsm input iifname "lo" accept
 nft add rule inet tsm input ct state established,related accept
-nft add rule inet tsm input iifname "tailscale0" accept
+EOF
+      _tsm_fw_tailnet_rules nft input || return 1
+      cat <<'EOF'
 nft add rule inet tsm input udp sport 67 udp dport 68 accept
 nft add rule inet tsm input udp sport 547 udp dport 546 accept
 nft add rule inet tsm input meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
@@ -130,9 +220,17 @@ nft 'add chain inet tsm forward { type filter hook forward priority -10; policy 
 nft flush chain inet tsm forward
 nft add rule inet tsm forward iifname "lo" return
 nft add rule inet tsm forward ct state established,related return
-nft add rule inet tsm forward iifname "tailscale0" accept
+EOF
+      _tsm_fw_tailnet_rules nft forward || return 1
+      cat <<'EOF'
 nft add rule inet tsm forward iifname "docker0" return
-nft add rule inet tsm forward iifname "br-*" return
+EOF
+      local _br
+      while IFS= read -r _br; do
+        [[ -n $_br ]] &&
+          echo "nft add rule inet tsm forward iifname \"$_br\" return"
+      done <<<"$(tsm_docker_bridges)"
+      cat <<'EOF'
 nft add rule inet tsm forward drop
 EOF
       ;;
@@ -150,11 +248,11 @@ EOF
 _tsm_fw_hold_whitelist() { # iptables|ip6tables 链名
   local ipt=$1 chain=$2
   if [[ $chain == TSM-HOLD-FWD ]]; then
-    printf '%s' '^-N TSM-HOLD-FWD$|^-A TSM-HOLD-FWD (-i lo|-i tailscale0|-i docker0|-i br-[+]) -j ACCEPT$|^-A TSM-HOLD-FWD -m (conntrack --ctstate|state --state) (ESTABLISHED,RELATED|RELATED,ESTABLISHED) -j ACCEPT$|^-A TSM-HOLD-FWD -j DROP$'
+    printf '%s' '^-N TSM-HOLD-FWD$|^-A TSM-HOLD-FWD (-i lo|-i tailscale0|-i docker0|-i br-[0-9a-f]{12}) -j ACCEPT$|^-A TSM-HOLD-FWD -m (conntrack --ctstate|state --state) (ESTABLISHED,RELATED|RELATED,ESTABLISHED) -j ACCEPT$|^-A TSM-HOLD-FWD -j DROP$'
   elif [[ $ipt == iptables ]]; then
     printf '%s' '^-N TSM-HOLD$|^-A TSM-HOLD (-i lo|-i tailscale0) -j ACCEPT$|^-A TSM-HOLD -m (conntrack --ctstate|state --state) (ESTABLISHED,RELATED|RELATED,ESTABLISHED) -j ACCEPT$|^-A TSM-HOLD -p udp( -m udp)? --sport 67 --dport 68 -j ACCEPT$|^-A TSM-HOLD -j DROP$'
   else
-    printf '%s' '^-N TSM-HOLD$|^-A TSM-HOLD (-i lo|-i tailscale0) -j ACCEPT$|^-A TSM-HOLD -m (conntrack --ctstate|state --state) (ESTABLISHED,RELATED|RELATED,ESTABLISHED) -j ACCEPT$|^-A TSM-HOLD -p udp( -m udp)? --sport 547 --dport 546 -j ACCEPT$|^-A TSM-HOLD (-s fe80::/10 )?-p ipv6-icmp( -m icmp6)? --icmpv6-type (destination-unreachable|packet-too-big|time-exceeded|parameter-problem|router-advertisement|neighbour-solicitation|neighbour-advertisement|neighbor-solicitation|neighbor-advertisement|1|2|3|4|134|135|136) -j ACCEPT$|^-A TSM-HOLD -j DROP$'
+    printf '%s' '^-N TSM-HOLD$|^-A TSM-HOLD (-i lo|-i tailscale0) -j ACCEPT$|^-A TSM-HOLD -m (conntrack --ctstate|state --state) (ESTABLISHED,RELATED|RELATED,ESTABLISHED) -j ACCEPT$|^-A TSM-HOLD -p udp( -m udp)? --sport 547 --dport 546 -j ACCEPT$|^-A TSM-HOLD (-s fe80::/10 )?-p ipv6-icmp( -m icmp6)? --icmpv6-type (destination-unreachable|packet-too-big|time-exceeded|parameter-problem|1|2|3|4) -j ACCEPT$|^-A TSM-HOLD -s fe80::/10 -p ipv6-icmp( -m icmp6)? --icmpv6-type (router-advertisement|neighbour-solicitation|neighbour-advertisement|neighbor-solicitation|neighbor-advertisement|134|135|136) -j ACCEPT$|^-A TSM-HOLD -j DROP$'
   fi
 }
 
@@ -174,6 +272,59 @@ _tsm_fw_hold_line() { # ipt 父链 hold链 额外规则(逆序,|分隔,可空)
     done
     unset IFS
   fi
+  # hold 网桥集精确比对（第二十七轮中危 7）：复用
+  # 条件除形态白名单外，TSM-HOLD-FWD 的网桥 ACCEPT
+  # 集须与当前期望集（docker0+现存 br 网桥）精确
+  # 相等，与 lock/confirm 同口径——旧 hold 含已消失
+  # 网桥 ACCEPT（旧名复用绕过）或缺新网桥（hold 期间
+  # 容器转发被 DROP）都不复用，走重建。期望集由
+  # extras 中的网桥规则导出。
+  local bridge_cond="" rendered
+  if [[ $chain == TSM-HOLD-FWD ]]; then
+    local expected_bridges="" _r _iface
+    local IFS='|'
+    for _r in $extras; do
+      case $_r in
+        "-i "*" -j ACCEPT")
+          _iface=${_r#-i }
+          _iface=${_iface% -j ACCEPT}
+          expected_bridges+="$_iface "
+          ;;
+      esac
+    done
+    unset IFS
+    expected_bridges=$(printf '%s\n' $expected_bridges |
+      sort | tr '\n' ' ')
+    bridge_cond=" && [ \"\$($ipt -w 5 -S $chain 2>/dev/null | awk '\$1==\"-A\" && \$3==\"-i\" && \$5==\"-j\" && \$6==\"ACCEPT\" && (\$4==\"docker0\" || \$4 ~ /^br-[0-9a-f]+$/) {print \$4}' | sort | tr '\\n' ' ')\" = \"$expected_bridges\" ]"
+  fi
+  # hold 必需集齐全（第三十一轮 B1）：复用条件除
+  # 白名单/终结 DROP/tailscale0 外，lo/established
+  # 与分族 DHCP/ICMPv6/ND 必需规则逐条在场才复用，
+  # 与规则集审计同口径——缺必需规则的旧 hold 不
+  # 复用，走重建补齐（hold 期间出站回复/DHCP/ND
+  # 不被 DROP 断掉）。
+  local required_cond="" _pat
+  local -a _required_pats=(
+    "^-A $chain -i lo -j ACCEPT\$"
+    "^-A $chain -m (conntrack --ctstate|state --state) (ESTABLISHED,RELATED|RELATED,ESTABLISHED) -j ACCEPT\$"
+  )
+  if [[ $chain == TSM-HOLD && $ipt == iptables ]]; then
+    _required_pats+=(
+      "^-A $chain -p udp( -m udp)? --sport 67 --dport 68 -j ACCEPT\$")
+  elif [[ $chain == TSM-HOLD ]]; then
+    _required_pats+=(
+      "^-A $chain -p udp( -m udp)? --sport 547 --dport 546 -j ACCEPT\$"
+      "^-A $chain (-s fe80::/10 )?-p ipv6-icmp( -m icmp6)? --icmpv6-type (destination-unreachable|1) -j ACCEPT\$"
+      "^-A $chain (-s fe80::/10 )?-p ipv6-icmp( -m icmp6)? --icmpv6-type (packet-too-big|2) -j ACCEPT\$"
+      "^-A $chain (-s fe80::/10 )?-p ipv6-icmp( -m icmp6)? --icmpv6-type (time-exceeded|3) -j ACCEPT\$"
+      "^-A $chain (-s fe80::/10 )?-p ipv6-icmp( -m icmp6)? --icmpv6-type (parameter-problem|4) -j ACCEPT\$"
+      "^-A $chain -s fe80::/10 -p ipv6-icmp( -m icmp6)? --icmpv6-type (router-advertisement|134) -j ACCEPT\$"
+      "^-A $chain -s fe80::/10 -p ipv6-icmp( -m icmp6)? --icmpv6-type (neighbour-solicitation|neighbor-solicitation|135) -j ACCEPT\$"
+      "^-A $chain -s fe80::/10 -p ipv6-icmp( -m icmp6)? --icmpv6-type (neighbour-advertisement|neighbor-advertisement|136) -j ACCEPT\$")
+  fi
+  for _pat in "${_required_pats[@]}"; do
+    required_cond+=" && $ipt -w 5 -S $chain 2>/dev/null | grep -qE '$_pat'"
+  done
   # 重建顺序（第九轮 7，推翻旧 M3 先插跳转）：坏 hold 若为
   # accept-all 且原跳转不可达，先插首位会在 flush 前激活它，
   # flush 失败/超时即 accept-all 持久留首位。故恒先 flush
@@ -181,7 +332,7 @@ _tsm_fw_hold_line() { # ipt 父链 hold链 额外规则(逆序,|分隔,可空)
   # flush（坏内容本已生效，尽快中和），不在首位时建链完成
   # 后才插首位跳转；flush/建链任一步失败都不插跳转，坏 hold
   # 保持不可达。最后删重复跳转只留首位一条。
-  printf 'if [ "$(%s -w 5 -S %s 2>/dev/null | awk %s)" = "-j %s" ] && [ "$(%s -w 5 -S %s 2>/dev/null | grep -c %s || true)" = 1 ] && %s -w 5 -S %s >/dev/null 2>&1 && ! %s -w 5 -S %s 2>/dev/null | grep -qvE %s && [ "$(%s -w 5 -S %s 2>/dev/null | tail -n 1)" = "-A %s -j DROP" ] && [ "$(%s -w 5 -S %s 2>/dev/null | grep -c %s || true)" = 1 ] && %s -w 5 -S %s 2>/dev/null | grep -qx -- %s; then :; else { %s -w 5 -N %s 2>/dev/null || %s -w 5 -S %s >/dev/null 2>&1; } && _tsm_head=$(%s -w 5 -S %s 2>/dev/null | awk %s) && %s -w 5 -F %s && %s -w 5 -A %s -j DROP%s && %s -w 5 -I %s 1 -i tailscale0 -j ACCEPT && %s -w 5 -I %s 1 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT && %s -w 5 -I %s 1 -i lo -j ACCEPT && { [ "$_tsm_head" = "-j %s" ] || %s -w 5 -I %s 1 -j %s; } && _tsm_n=$(%s -w 5 -S %s 2>/dev/null | grep -c %s || true) && while [ "$_tsm_n" -gt 1 ]; do _tsm_pos=$(%s -w 5 -S %s 2>/dev/null | awk %s); %s -w 5 -D %s "$_tsm_pos" || return 1; _tsm_n=$((_tsm_n - 1)); done; fi\n' \
+  rendered=$(printf 'if [ "$(%s -w 5 -S %s 2>/dev/null | awk %s)" = "-j %s" ] && [ "$(%s -w 5 -S %s 2>/dev/null | grep -c %s || true)" = 1 ] && %s -w 5 -S %s >/dev/null 2>&1 && ! %s -w 5 -S %s 2>/dev/null | grep -qvE %s && [ "$(%s -w 5 -S %s 2>/dev/null | tail -n 1)" = "-A %s -j DROP" ] && [ "$(%s -w 5 -S %s 2>/dev/null | grep -c %s || true)" = 1 ] && %s -w 5 -S %s 2>/dev/null | grep -qx -- %s; then :; else { %s -w 5 -N %s 2>/dev/null || %s -w 5 -S %s >/dev/null 2>&1; } && _tsm_head=$(%s -w 5 -S %s 2>/dev/null | awk %s) && %s -w 5 -F %s && %s -w 5 -A %s -j DROP%s && %s -w 5 -I %s 1 -i tailscale0 -j ACCEPT && %s -w 5 -I %s 1 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT && %s -w 5 -I %s 1 -i lo -j ACCEPT && { [ "$_tsm_head" = "-j %s" ] || %s -w 5 -I %s 1 -j %s; } && _tsm_n=$(%s -w 5 -S %s 2>/dev/null | grep -c %s || true) && while [ "$_tsm_n" -gt 1 ]; do _tsm_pos=$(%s -w 5 -S %s 2>/dev/null | awk %s); %s -w 5 -D %s "$_tsm_pos" || return 1; _tsm_n=$((_tsm_n - 1)); done; fi\n' \
     "$ipt" "$parent" "'\$1==\"-A\"&&\$2==\"$parent\"{print \$3\" \"\$4; exit}'" "$chain" \
     "$ipt" "$parent" "'^-A $parent -j $chain\$'" \
     "$ipt" "$chain" "$ipt" "$chain" "'$whitelist'" \
@@ -196,7 +347,11 @@ _tsm_fw_hold_line() { # ipt 父链 hold链 额外规则(逆序,|分隔,可空)
     "$chain" "$ipt" "$parent" "$chain" \
     "$ipt" "$parent" "'^-A $parent -j $chain\$'" \
     "$ipt" "$parent" "'\$1==\"-A\"&&\$2==\"$parent\"{n++; if(\$3==\"-j\"&&\$4==\"$chain\") p=n} END{print p}'" \
-    "$ipt" "$parent"
+    "$ipt" "$parent")
+  if [[ -n $bridge_cond || -n $required_cond ]]; then
+    rendered=${rendered%%; then :; else*}$required_cond$bridge_cond"; then :; else"${rendered#*; then :; else}
+  fi
+  printf '%s\n' "$rendered"
 }
 
 # 单族 hold 行：重建自有链期间的 fail-closed 临时锁定（审计 M6）。
@@ -209,8 +364,11 @@ _tsm_fw_hold_lines_family() { # iptables|ip6tables
     _tsm_fw_hold_line "$ipt" INPUT TSM-HOLD \
       "-s fe80::/10 -p ipv6-icmp --icmpv6-type neighbour-advertisement -j ACCEPT|-s fe80::/10 -p ipv6-icmp --icmpv6-type neighbour-solicitation -j ACCEPT|-s fe80::/10 -p ipv6-icmp --icmpv6-type router-advertisement -j ACCEPT|-p ipv6-icmp --icmpv6-type parameter-problem -j ACCEPT|-p ipv6-icmp --icmpv6-type time-exceeded -j ACCEPT|-p ipv6-icmp --icmpv6-type packet-too-big -j ACCEPT|-p ipv6-icmp --icmpv6-type destination-unreachable -j ACCEPT|-p udp --sport 547 --dport 546 -j ACCEPT"
   fi
-  _tsm_fw_hold_line "$ipt" FORWARD TSM-HOLD-FWD \
-    "-i br-+ -j ACCEPT|-i docker0 -j ACCEPT"
+  local _extras="-i docker0 -j ACCEPT" _br
+  while IFS= read -r _br; do
+    [[ -n $_br ]] && _extras="-i $_br -j ACCEPT|$_extras"
+  done <<<"$(tsm_docker_bridges)"
+  _tsm_fw_hold_line "$ipt" FORWARD TSM-HOLD-FWD "$_extras"
 }
 
 # 撤单条 hold 链行：区分链不存在（正常）与查询/删除失败（报错，
@@ -259,7 +417,11 @@ tsm_nft_table_state() { # 表名（tsm|tsmhold）
 # 内 input/forward 双链、priority -20（真实 nft list 渲染
 # filter - 20，-y 数字形态渲染 -20，两种都认；第八轮）、
 # policy drop、规则逐条白名单、
-# 两链各含一条 tailscale0 放行。子串计数废除：eth0 accept、
+# 两链各含一条 tailscale0 放行，且必需集齐全
+# （第三十一轮 B1：input lo/established/DHCPv4/
+# DHCPv6/ICMPv6 错误四类/ND 三类，forward
+# lo/established；缺任一判无效走重建，与规则集
+# 审计同口径）。子串计数废除：eth0 accept、
 # priority 异常的 accept-all 链、comment 凑数一律判无效走重建。
 # awk 程序单一来源：校验函数与重应用计划行共用同一份。
 _TSM_NFT_HOLD_AWK=$(cat <<'AWKEOF'
@@ -272,11 +434,15 @@ function icmp6_ok(line,   t, n, i, parts) {
   n = split(t, parts, ", ");
   if (n < 1) return 0;
   for (i = 1; i <= n; i++) {
-    if (parts[i] != "destination-unreachable" && parts[i] != "packet-too-big" && parts[i] != "time-exceeded" && parts[i] != "parameter-problem" && parts[i] != "nd-router-advert" && parts[i] != "nd-neighbor-solicit" && parts[i] != "nd-neighbor-advert" && parts[i] != "router-advertisement" && parts[i] != "neighbour-solicitation" && parts[i] != "neighbour-advertisement") return 0;
+    if (parts[i] == "destination-unreachable" || parts[i] == "packet-too-big" || parts[i] == "time-exceeded" || parts[i] == "parameter-problem") { err[parts[i]] = 1; continue }
+    if (line ~ /^ip6 saddr fe80::\/10 / && (parts[i] == "nd-router-advert" || parts[i] == "router-advertisement")) { nd["ra"] = 1; continue }
+    if (line ~ /^ip6 saddr fe80::\/10 / && (parts[i] == "nd-neighbor-solicit" || parts[i] == "neighbour-solicitation" || parts[i] == "neighbor-solicitation")) { nd["ns"] = 1; continue }
+    if (line ~ /^ip6 saddr fe80::\/10 / && (parts[i] == "nd-neighbor-advert" || parts[i] == "neighbour-advertisement" || parts[i] == "neighbor-advertisement")) { nd["na"] = 1; continue }
+    return 0;
   }
   return 1;
 }
-BEGIN { depth = 0; chain = ""; bad = 0; seen_in = 0; seen_fwd = 0; ts_in = 0; ts_fwd = 0; hook_in = 0; hook_fwd = 0 }
+BEGIN { depth = 0; chain = ""; bad = 0; seen_in = 0; seen_fwd = 0; ts_in = 0; ts_fwd = 0; hook_in = 0; hook_fwd = 0; lo_in = 0; est_in = 0; dhcp4 = 0; dhcp6 = 0; lo_fwd = 0; est_fwd = 0; want_n = split(expected, _parts, " "); for (_i = 1; _i <= want_n; _i++) if (_parts[_i] != "") want[_parts[_i]] = 1; got_n = 0 }
 {
   line = norm($0);
   if (line == "") next;
@@ -294,35 +460,42 @@ BEGIN { depth = 0; chain = ""; bad = 0; seen_in = 0; seen_fwd = 0; ts_in = 0; ts
     if (line == "}") { chain = ""; depth = 1; next }
     if (chain == "input") {
       if (line == "type filter hook input priority -20; policy drop;" || line == "type filter hook input priority filter - 20; policy drop;") { hook_in++; next }
-      if (line == "iifname \"lo\" accept" || line == "iifname lo accept") next;
-      if (line == "ct state established,related accept" || line == "ct state related,established accept") next;
+      if (line == "iifname \"lo\" accept" || line == "iifname lo accept") { lo_in++; next }
+      if (line == "ct state established,related accept" || line == "ct state related,established accept") { est_in++; next }
       if (line == "iifname \"tailscale0\" accept" || line == "iifname tailscale0 accept") { ts_in++; next }
-      if (line == "udp sport 67 udp dport 68 accept") next;
-      if (line == "udp sport 547 udp dport 546 accept") next;
+      if (line == "udp sport 67 udp dport 68 accept") { dhcp4++; next }
+      if (line == "udp sport 547 udp dport 546 accept") { dhcp6++; next }
       if (line ~ /^(meta l4proto ipv6-icmp )?icmpv6 type (\{ [a-z, -]+ \}|[a-z-]+) accept$/ && icmp6_ok(line)) next;
       if (line ~ /^ip6 saddr fe80::\/10 (meta l4proto ipv6-icmp )?icmpv6 type (\{ [a-z, -]+ \}|[a-z-]+) accept$/ && icmp6_ok(line)) next;
       bad = 1; next;
     }
     if (chain == "forward") {
       if (line == "type filter hook forward priority -20; policy drop;" || line == "type filter hook forward priority filter - 20; policy drop;") { hook_fwd++; next }
-      if (line == "iifname \"lo\" accept" || line == "iifname lo accept") next;
-      if (line == "ct state established,related accept" || line == "ct state related,established accept") next;
+      if (line == "iifname \"lo\" accept" || line == "iifname lo accept") { lo_fwd++; next }
+      if (line == "ct state established,related accept" || line == "ct state related,established accept") { est_fwd++; next }
       if (line == "iifname \"tailscale0\" accept" || line == "iifname tailscale0 accept") { ts_fwd++; next }
-      if (line == "iifname \"docker0\" accept" || line == "iifname docker0 accept") next;
-      if (line == "iifname \"br-*\" accept" || line == "iifname br-* accept") next;
+      if (line == "iifname \"docker0\" accept" || line == "iifname docker0 accept") { got["docker0"]++; got_n++; next }
+      if (line ~ /^iifname "br-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]" accept$/ || line ~ /^iifname br-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] accept$/) { _n = line; sub(/^iifname "?/, "", _n); sub(/"? accept$/, "", _n); got[_n]++; got_n++; next }
       bad = 1; next;
     }
     bad = 1; next;
   }
   bad = 1;
 }
-END { if (bad || depth != 0 || seen_in != 1 || seen_fwd != 1 || hook_in != 1 || hook_fwd != 1 || ts_in != 1 || ts_fwd != 1) exit 1 }
+END { if (bad || depth != 0 || seen_in != 1 || seen_fwd != 1 || hook_in != 1 || hook_fwd != 1 || ts_in != 1 || ts_fwd != 1) exit 1; if (lo_in < 1 || est_in < 1 || dhcp4 < 1 || dhcp6 < 1 || lo_fwd < 1 || est_fwd < 1) exit 1; if (!("destination-unreachable" in err) || !("packet-too-big" in err) || !("time-exceeded" in err) || !("parameter-problem" in err)) exit 1; if (!("ra" in nd) || !("ns" in nd) || !("na" in nd)) exit 1; for (_k in want) if (got[_k] != 1) exit 1; for (_k in got) if (!(_k in want)) exit 1 }
 AWKEOF
 )
 
-# stdin 读 nft list table inet tsmhold 输出，结构白名单校验。
+# stdin 读 nft list table inet tsmhold 输出，结构白名单
+# 校验 + 网桥集精确比对（第二十七轮中危 7）：$1 可选
+# 期望集（空格分隔，含 docker0）；不传按当前现存
+# 网桥集（docker0+tsm_docker_bridges）判定。
 tsm_nft_hold_valid() {
-  awk "$_TSM_NFT_HOLD_AWK"
+  local expected=${1:-}
+  if [[ -z $expected ]]; then
+    expected="docker0 $(tsm_docker_bridges | tr '\n' ' ')"
+  fi
+  awk -v expected="$expected" "$_TSM_NFT_HOLD_AWK"
 }
 
 # nft 删表计划行：不存在正常，删除/判定失败报错（审计 M1/M3）。
@@ -437,7 +610,7 @@ tsm_fw_reapply_plan() {
       if tsm_have ip6tables; then
         _tsm_fw_hold_lines_family ip6tables
       fi
-      tsm_fw_plan iptables
+      tsm_fw_plan iptables || return 1
       _tsm_fw_unhold_lines_family iptables
       if tsm_have ip6tables; then
         _tsm_fw_unhold_lines_family ip6tables
@@ -449,18 +622,24 @@ tsm_fw_reapply_plan() {
       # 链先建（M3）；list 失败无法判定直接报错。nft 侧无第九轮
       # 7 的激活窗口：坏表先整表删除、新链以 policy drop 创建，
       # 不存在先把坏内容挂到 hook 再 flush 的顺序。
-      local hold_awk_oneline
+      local hold_awk_oneline _br _br_cmds="" _br_expected="docker0"
       hold_awk_oneline=$(printf '%s' "$_TSM_NFT_HOLD_AWK" | tr '\n' ' ')
-      printf '_tsm_out=$(nft list table inet tsmhold 2>&1); _tsm_rc=$?; if [ "$_tsm_rc" -eq 0 ] && printf %%s "$_tsm_out" | awk %s; then :; elif [ "$_tsm_rc" -ne 0 ] && ! printf %%s "$_tsm_out" | grep -q %s; then echo "错误：nft list table inet tsmhold 失败，无法判定 hold 表状态：$_tsm_out" >&2; return 1; else { [ "$_tsm_rc" -ne 0 ] || nft delete table inet tsmhold; } && nft add table inet tsmhold && nft %s && nft add rule inet tsmhold forward iifname "lo" accept && nft add rule inet tsmhold forward ct state established,related accept && nft add rule inet tsmhold forward iifname "tailscale0" accept && nft add rule inet tsmhold forward iifname "docker0" accept && nft add rule inet tsmhold forward iifname "br-*" accept && nft %s && nft add rule inet tsmhold input iifname "lo" accept && nft add rule inet tsmhold input ct state established,related accept && nft add rule inet tsmhold input iifname "tailscale0" accept && nft add rule inet tsmhold input udp sport 67 udp dport 68 accept && nft add rule inet tsmhold input udp sport 547 udp dport 546 accept && nft add rule inet tsmhold input meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept && nft add rule inet tsmhold input ip6 saddr fe80::/10 meta l4proto ipv6-icmp icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept; fi\n' \
-        "'$hold_awk_oneline'" "'No such file or directory'" \
-        "'add chain inet tsmhold forward { type filter hook forward priority -20; policy drop; }'" \
+      while IFS= read -r _br; do
+        if [[ -n $_br ]]; then
+          _br_cmds+=" && nft add rule inet tsmhold forward iifname \"$_br\" accept"
+          _br_expected+=" $_br"
+        fi
+      done <<<"$(tsm_docker_bridges)"
+      printf '_tsm_out=$(nft list table inet tsmhold 2>&1); _tsm_rc=$?; if [ "$_tsm_rc" -eq 0 ] && printf %%s "$_tsm_out" | awk -v expected=%s %s; then :; elif [ "$_tsm_rc" -ne 0 ] && ! printf %%s "$_tsm_out" | grep -q %s; then echo "错误：nft list table inet tsmhold 失败，无法判定 hold 表状态：$_tsm_out" >&2; return 1; else { [ "$_tsm_rc" -ne 0 ] || nft delete table inet tsmhold; } && nft add table inet tsmhold && nft %s && nft add rule inet tsmhold forward iifname "lo" accept && nft add rule inet tsmhold forward ct state established,related accept && nft add rule inet tsmhold forward iifname "tailscale0" accept && nft add rule inet tsmhold forward iifname "docker0" accept%s && nft %s && nft add rule inet tsmhold input iifname "lo" accept && nft add rule inet tsmhold input ct state established,related accept && nft add rule inet tsmhold input iifname "tailscale0" accept && nft add rule inet tsmhold input udp sport 67 udp dport 68 accept && nft add rule inet tsmhold input udp sport 547 udp dport 546 accept && nft add rule inet tsmhold input meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept && nft add rule inet tsmhold input ip6 saddr fe80::/10 meta l4proto ipv6-icmp icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept; fi\n' \
+        "'$_br_expected'" "'$hold_awk_oneline'" "'No such file or directory'" \
+        "'add chain inet tsmhold forward { type filter hook forward priority -20; policy drop; }'" "$_br_cmds" \
         "'add chain inet tsmhold input { type filter hook input priority -20; policy drop; }'"
       # dormant/结构漂移 tsm 表在 hold 罩护下先删后建（第十三
       # 轮 H1、第十八轮 9，见 _tsm_nft_delete_drifted_tsm_line）；
       # hold 表自身 dormant 时上方白名单 awk 已判无效走删表
       # 重建，口径对齐。
       _tsm_nft_delete_drifted_tsm_line
-      tsm_fw_plan nftables
+      tsm_fw_plan nftables || return 1
       _tsm_nft_delete_table_line tsmhold
       ;;
     *)
@@ -814,6 +993,13 @@ _tsm_fw_restore_plan_family() {
   # 引号无条件跳转再删精确跳转；快照原位置恢复的精确
   # 跳转在此之后重插，不受影响，他人条件引用不碰。
   _tsm_fw_delete_quoted_jump_line "$ipt" INPUT TSM-LOCK
+  if [[ $existed != 0 ]]; then
+    # 链锁前存在（或旧快照未知）：锁定期间链被删时先重建
+    # 空链（第二十三轮中危 2），否则后续 DOCKER-USER 内
+    # 插入与 FORWARD 跳转重插跳向不存在的链、恢复半失败
+    # 进 rollback-failed 无自愈。链尚在时 -N 失败吞掉。
+    echo "$ipt -w 5 -N DOCKER-USER 2>/dev/null || $ipt -w 5 -S DOCKER-USER >/dev/null"
+  fi
   _tsm_fw_delete_quoted_jump_line "$ipt" DOCKER-USER TSM-FWD
   echo "while $ipt -w 5 -C INPUT -j TSM-LOCK 2>/dev/null; do $ipt -w 5 -D INPUT -j TSM-LOCK || return 1; done"
   if [[ -n $input_positions ]]; then
@@ -915,7 +1101,7 @@ tsm_ipv6_enabled() {
 # v4 格式带完整标记（末行 tsm-snapshot-complete=1），恢复前校验
 # 头/backend/必需元数据/完整标记，截断快照绝不报恢复成功（M4）。
 tsm_fw_snapshot() {
-  local backend=$1
+  local backend=$1 generation=${2:-}
   tsm_state_init || return 1
   if [[ -L $TSM_FW_SNAPSHOT || -d $TSM_FW_SNAPSHOT ]]; then
     printf '错误：快照路径 %s 是符号链接或目录，拒绝写入。\n' "$TSM_FW_SNAPSHOT" >&2
@@ -923,7 +1109,8 @@ tsm_fw_snapshot() {
   fi
   local tmp
   tmp=$(mktemp "$TSM_STATE/.firewall.snapshot.XXXXXX") || return 1
-  if ! _tsm_fw_snapshot_generate "$backend" >"$tmp"; then
+  if ! TSM_SNAPSHOT_GENERATION=$generation \
+      _tsm_fw_snapshot_generate "$backend" >"$tmp"; then
     rm -f "$tmp"
     return 1
   fi
@@ -942,6 +1129,13 @@ _tsm_fw_snapshot_generate() {
   printf '# tsm firewall snapshot v4 backend=%s time=%s\n' "$backend" "$(date -Is)"
   printf '# state=pre-lock\n'
   printf '# backend=%s\n' "$backend"
+  # 代次绑定（第二十八轮中危）：快照与 guard 状态
+  # 同代次才互认，旧周期快照冒充本周期恢复依据
+  # 在 confirm/repair 证据校验被拒。旧快照无此行，
+  # 按 legacy 口径只验完整性（状态亦无代次时）。
+  if [[ ${TSM_SNAPSHOT_GENERATION:-} =~ ^[A-Za-z0-9._-]+$ ]]; then
+    printf '# generation=%s\n' "$TSM_SNAPSHOT_GENERATION"
+  fi
   case $backend in
     iptables)
       tsm_have iptables || return 1
@@ -1084,6 +1278,25 @@ _tsm_fw_snapshot_generate() {
   printf '# tsm-snapshot-complete=1\n'
 }
 
+# 快照文件信任（第二十八轮中危）：符号链接/非普通
+# 文件、属主非当前 euid（生产 root）、他人可写或
+# 非属主组可写一律不采信——快照决定恢复的策略与
+# 跳转位置，他人可改即恢复依据可伪造。
+_tsm_fw_snapshot_trusted() {
+  [[ -f $TSM_FW_SNAPSHOT && ! -L $TSM_FW_SNAPSHOT ]] ||
+    return 1
+  local owner group mode
+  read -r owner group mode <<<"$(stat -c '%u %g %a' \
+    -- "$TSM_FW_SNAPSHOT" 2>/dev/null)" || return 1
+  [[ $owner == "$(id -u)" ]] || return 1
+  [[ $mode =~ ^[0-7]{3,4}$ ]] || return 1
+  (( (8#$mode & 8#002) == 0 )) || return 1
+  if (( (8#$mode & 8#020) != 0 )); then
+    [[ $group == "$(id -g)" ]] || return 1
+  fi
+  return 0
+}
+
 # 快照完整性校验（审计 M4）：头、backend、state、必需元数据、
 # 取证段、v4 完整标记。任一缺失返回 1，恢复绝不报成功。
 # 旧版 v2/v3 快照无完整标记与 backend 元数据行，按核心元数据校验
@@ -1094,8 +1307,14 @@ tsm_fw_snapshot_validate() {
     printf '错误：无防火墙快照（%s），无法自动恢复。\n' "$TSM_FW_SNAPSHOT" >&2
     return 1
   }
+  _tsm_fw_snapshot_trusted || {
+    printf '错误：快照文件不信任（符号链接/属主/mode 异常：%s），拒绝自动恢复。请经救援控制台核查。\n' "$TSM_FW_SNAPSHOT" >&2
+    return 1
+  }
   header=$(head -1 "$TSM_FW_SNAPSHOT")
-  if [[ ! $header =~ ^#\ tsm\ firewall\ snapshot\ v([0-9]+)\ backend=(iptables|nftables)([[:space:]]|$) ]]; then
+  # 版本限定（第二十八轮中危）：只认已知 v2/v3/v4，
+  # 未来/伪造高版本不按旧解析口径放行。
+  if [[ ! $header =~ ^#\ tsm\ firewall\ snapshot\ v(2|3|4)\ backend=(iptables|nftables)([[:space:]]|$) ]]; then
     printf '错误：快照头损坏或未知格式，拒绝自动恢复。请经救援控制台手动检查。\n' >&2
     return 1
   fi

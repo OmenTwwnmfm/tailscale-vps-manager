@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞私密报告（不要开公开 issue）
+    url: https://github.com/OmenTwwnmfm/tailscale-vps-manager/security/advisories/new
+    about: 能锁死他人、能让审计把暴露报成干净、能绕过确认/信任检查的问题，一律走 GitHub Security Advisories 私密报告，见 SECURITY.md。

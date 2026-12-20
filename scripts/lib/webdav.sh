@@ -202,7 +202,14 @@ tsm_webdav_status() {
     fi
     found=1
     case $class in
-      tailnet|loopback)
+      loopback)
+        # loopback 口径（第二十四轮低危）：只绑本机
+        # 时其他 tailnet 节点连不上，不算部署正常，
+        # 报注意不报正常（与 plan 只绑 tailnet 对齐）。
+        printf '[注意] WebDAV 端口 %s 只监听 %s（仅本机），其他 tailnet 节点无法访问；应绑 tailnet 地址。\n' \
+          "$port" "$addr"
+        ((rc < 1)) && rc=1 ;;
+      tailnet)
         # 验进程（第八轮审计低危）：同端口被别的进程监听时不报
         # 正常；进程名取不到时明说无法核实，不假装是 WebDAV。
         # 进程名精确匹配（第十轮低危）：rclone-evil/mywebdav
@@ -242,7 +249,7 @@ tsm_webdav_status() {
     ((rc < 1)) && rc=1
   fi
   if [[ -d $TSM_WEBDAV_DIR ]]; then
-    printf '数据目录 %s 磁盘：%s\n' "$TSM_WEBDAV_DIR" "$(tsm_timeout 10 df -h "$TSM_WEBDAV_DIR" 2>/dev/null | awk 'NR==2{print "可用 "$4" / 共 "$2"（已用 "$5"）"}')"
+    printf '数据目录 %s 磁盘：%s\n' "$TSM_WEBDAV_DIR" "$(tsm_timeout 10 df -hP "$TSM_WEBDAV_DIR" 2>/dev/null | awk 'NR==2{print "可用 "$4" / 共 "$2"（已用 "$5"）"}')"
   else
     printf '数据目录 %s 不存在。\n' "$TSM_WEBDAV_DIR"
     ((rc < 1)) && rc=1

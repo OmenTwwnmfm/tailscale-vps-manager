@@ -31,13 +31,277 @@ tsm_sshd_listen_parse() {
   awk 'tolower($1)=="listenaddress"{print $2}'
 }
 
+# ssh.socket / sshd.socket 监听映射（第二十八轮 H1，
+# 第二十九轮 H1+中危 1）：Ubuntu socket activation 下
+# 监听由 socket unit 决定，sshd -T 无 ListenAddress
+# 且 ss 监听由 systemd 持有。按 systemd 合并语义
+# 解析本体 + drop-in（目录优先级优先于名字偏好；
+# 同名 drop-in 高优先级目录胜出、按文件名词典序
+# 合并、ListenStream= 空值清空先前监听），Service=
+# 须映射到 ssh/sshd 服务（含 @ 模板）。
+# 状态矩阵（第二十九轮 H1）：active（即使 disabled）
+# 与 enabled 未启动按声明判；disabled/masked 未启用
+# 未运行不采信声明（停用 socket 的默认公网声明不
+# 判不合规，停用 socket 的 tailnet 改绑也不满足
+# 合规）；unknown/not-found 文件已存在时 fail-closed
+# 仍解析声明。两名不同文件时分别解析合并端点，
+# 任一相关 unit 解析失败即失败，全部停用才忽略；
+# 两名同一 canonical 文件才按别名合并 drop-in，
+# 同优先级同 basename 两别名 drop-in 内容冲突
+# 无法判定。输出端点 host|port（每行一个）；返回
+# 0=解析成功，1=无 socket unit，2=存在但无法可靠
+# 解析/映射异常，3=全部停用/masked（声明忽略）。
+# 测试模式只查 TSM_SSH_SOCKET_DIRS（冒号分隔）或状态
+# 目录下 fixture，不读宿主真实 unit。
+_TSM_SSH_SOCKET_SERVICE=""
+# 目录清单与 guard 共用 common 单一数据源
+# （第三十一轮 A2）：生产模式取 systemd 搜索路径
+# 全集（含 system.control/transient/generator/
+# attached/usr-local），control drop-in 公网改绑
+# 不再不可见；测试模式只查 fixture 目录。
+_tsm_ssh_socket_dirs() {
+  if tsm_test_mode; then
+    printf '%s' "${TSM_SSH_SOCKET_DIRS:-$TSM_STATE/systemd-ssh}"
+  else
+    local _dirs
+    _dirs=$(_tsm_systemd_prod_search_dirs | tr '\n' ':')
+    printf '%s' "${_dirs%:}"
+  fi
+}
+# 单个 socket unit 解析：$1=unit 名 $2=本体路径
+# $3=可选别名 unit 名（仅同一 canonical 文件时传，
+# 其 drop-in 目录一并合并）。输出端点；rc 同上
+# （1 不用）。
+_tsm_ssh_socket_parse_one() {
+  local name=$1 base=$2 alias=${3:-}
+  local dirs_str dir f bn
+  local -a dirs=() files=() dropin_names=("$name")
+  local -A dropin_winner=() dropin_winner_dir=()
+  local conflict=0 idx=0
+  [[ -n $alias && $alias != "$name" ]] &&
+    dropin_names+=("$alias")
+  if [[ -L $base ]]; then
+    local resolved
+    resolved=$(readlink -f -- "$base" 2>/dev/null || true)
+    [[ $resolved == /dev/null ]] && return 3
+  fi
+  # 状态门（H1）：停用未启用不采信声明，解析前判。
+  if [[ $(_tsm_unit_state "$name") == disabled ]]; then
+    return 3
+  fi
+  [[ -f $base && -r $base ]] || return 2
+  files+=("$base")
+  dirs_str=$(_tsm_ssh_socket_dirs)
+  IFS=: read -ra dirs <<<"$dirs_str"
+  for dir in "${dirs[@]}"; do
+    idx=$((idx + 1))
+    local dname
+    for dname in "${dropin_names[@]}"; do
+      for f in "$dir/$dname.d"/*.conf; do
+        [[ -e $f || -L $f ]] || continue
+        bn=${f##*/}
+        if [[ -z ${dropin_winner[$bn]:-} ]]; then
+          dropin_winner[$bn]=$f
+          dropin_winner_dir[$bn]=$idx
+        elif [[ ${dropin_winner_dir[$bn]} == "$idx" &&
+                ${dropin_winner[$bn]} != "$f" ]]; then
+          # 同优先级两别名 drop-in 同 basename：同一
+          # canonical 文件才等价，否则冲突无法判定。
+          local r1 r2
+          r1=$(readlink -f -- "${dropin_winner[$bn]}" \
+            2>/dev/null || true)
+          r2=$(readlink -f -- "$f" 2>/dev/null || true)
+          [[ -n $r1 && $r1 == "$r2" ]] || conflict=1
+        fi
+      done
+    done
+  done
+  ((conflict)) && return 2
+  if ((${#dropin_winner[@]} > 0)); then
+    local sorted
+    sorted=$(printf '%s\n' "${!dropin_winner[@]}" | sort)
+    while IFS= read -r bn; do
+      [[ -n $bn ]] && files+=("${dropin_winner[$bn]}")
+    done <<<"$sorted"
+  fi
+  local -a endpoints=()
+  local section="" line trimmed key value token host port
+  local logical="" have_logical=0 mode owner service=""
+  for f in "${files[@]}"; do
+    [[ -f $f && -r $f ]] || return 2
+    local group
+    read -r owner group mode <<<"$(stat -c '%u %g %a' -- "$f" \
+      2>/dev/null)" || return 2
+    if ! tsm_test_mode && [[ $owner != 0 ]]; then
+      return 2
+    fi
+    [[ $mode =~ ^[0-7]{3,4}$ ]] || return 2
+    (( (8#$mode & 8#002) == 0 )) || return 2
+    if (( (8#$mode & 8#020) != 0 )); then
+      if tsm_test_mode; then
+        [[ $group == "$(id -g)" ]] || return 2
+      else
+        [[ $group == 0 ]] || return 2
+      fi
+    fi
+    section="" logical="" have_logical=0
+    while IFS= read -r line || [[ -n $line ]]; do
+      line=${line//$'\xef\xbb\xbf'/}
+      line=${line%$'\r'}
+      if ((have_logical)); then
+        trimmed=${line#"${line%%[![:space:]]*}"}
+        case $trimmed in
+          '#'*) continue ;;
+          ';'*) continue ;;
+        esac
+        if [[ $line == *\\ ]]; then
+          logical+=" ${line%\\}"
+          continue
+        fi
+        logical+=" $line"
+        line=$logical logical="" have_logical=0
+      else
+        trimmed=${line#"${line%%[![:space:]]*}"}
+        case $trimmed in
+          ''|'#'*|';'*) continue ;;
+        esac
+        if [[ $line == *\\ ]]; then
+          logical=${line%\\} have_logical=1
+          continue
+        fi
+      fi
+      trimmed=${line#"${line%%[![:space:]]*}"}
+      trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
+      case $trimmed in
+        '['*']')
+          section=${trimmed#'['}
+          section=${section%']'}
+          continue ;;
+      esac
+      [[ $trimmed =~ ^([A-Za-z]+)[[:space:]]*=[[:space:]]*(.*)$ ]] ||
+        continue
+      key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
+      [[ $section == Socket ]] || continue
+      case $key in
+        ListenStream)
+          if [[ -z ${value//[[:space:]]/} ]]; then
+            endpoints=()
+            continue
+          fi
+          for token in $value; do
+            case $token in
+              /*|@*)
+                return 2 ;;
+              \[*\]:*)
+                host=${token#\[}
+                host=${host%%\]:*}
+                port=${token##*:} ;;
+              *:*)
+                host=${token%:*}
+                port=${token##*:} ;;
+              *)
+                host=0.0.0.0
+                port=$token ;;
+            esac
+            [[ $port =~ ^[0-9]+$ ]] || return 2
+            ((10#$port >= 1 && 10#$port <= 65535)) ||
+              return 2
+            [[ -n $host ]] || return 2
+            endpoints+=("${host,,}|$((10#$port))")
+          done
+          ;;
+        Service)
+          service=$value
+          ;;
+      esac
+    done < <(cat -- "$f" 2>/dev/null; printf '\n')
+  done
+  case $service in
+    ''|ssh.service|ssh@.service|sshd.service|sshd@.service) ;;
+    *) return 2 ;;
+  esac
+  _TSM_SSH_SOCKET_SERVICE=$service
+  ((${#endpoints[@]} > 0)) || return 2
+  printf '%s\n' "${endpoints[@]}"
+  return 0
+}
+_tsm_ssh_socket_endpoints() {
+  _TSM_SSH_SOCKET_SERVICE=""
+  local dirs_str dir name
+  local -a dirs=()
+  local -A base_of=()
+  dirs_str=$(_tsm_ssh_socket_dirs)
+  IFS=: read -ra dirs <<<"$dirs_str"
+  # 每名分别按目录优先级取最高优先级本体（目录
+  # 优先级优先于名字偏好，第二十九轮中危 1）。
+  for name in ssh.socket sshd.socket; do
+    for dir in "${dirs[@]}"; do
+      if [[ -e $dir/$name || -L $dir/$name ]]; then
+        base_of[$name]=$dir/$name
+        break
+      fi
+    done
+  done
+  ((${#base_of[@]} > 0)) || return 1
+  if ((${#base_of[@]} == 1)); then
+    for name in "${!base_of[@]}"; do
+      _tsm_ssh_socket_parse_one "$name" "${base_of[$name]}"
+      return $?
+    done
+  fi
+  local r1 r2
+  r1=$(readlink -f -- "${base_of[ssh.socket]}" \
+    2>/dev/null || true)
+  r2=$(readlink -f -- "${base_of[sshd.socket]}" \
+    2>/dev/null || true)
+  if [[ -n $r1 && $r1 == "$r2" ]]; then
+    # 同一 canonical 文件：别名合并 drop-in；状态以
+    # 任一名字 active/enabled 为准——ssh 名停用而
+    # sshd 名启用时不能忽略。parse_one 只查传入名，
+    # 故选未停用的名字传入。
+    if [[ $(_tsm_unit_state ssh.socket) == disabled &&
+          $(_tsm_unit_state sshd.socket) != disabled ]]; then
+      _tsm_ssh_socket_parse_one sshd.socket \
+        "${base_of[sshd.socket]}" ssh.socket
+      return $?
+    fi
+    _tsm_ssh_socket_parse_one ssh.socket \
+      "${base_of[ssh.socket]}" sshd.socket
+    return $?
+  fi
+  # 两名不同文件：分别解析合并，停用者忽略，任一
+  # 相关 unit 解析失败即失败，全部停用才 rc=3。
+  local any_ok=0 ep
+  local -a merged=()
+  for name in ssh.socket sshd.socket; do
+    local one_out="" one_rc=0
+    one_out=$(_tsm_ssh_socket_parse_one "$name" \
+      "${base_of[$name]}") || one_rc=$?
+    case $one_rc in
+      0)
+        any_ok=1
+        while IFS= read -r ep; do
+          [[ -n $ep ]] && merged+=("$ep")
+        done <<<"$one_out" ;;
+      3) ;;
+      *) return 2 ;;
+    esac
+  done
+  ((any_ok)) || return 3
+  printf '%s\n' "${merged[@]}" | sort -u
+  return 0
+}
+
 # 校验 sshd 绑定：全部 listenaddress 须为 loopback 或 tailnet，
 # 且至少一个 tailnet 监听实存（仅 loopback = tailnet 连不上，不合规）。
-# 无 listenaddress 行表示 sshd 默认全地址监听 -> 不合规。
+# 无 listenaddress 行表示 sshd 默认全地址监听 -> 不合规，
+# 除非 ssh.socket drop-in 映射证明 socket activation
+# 只绑 loopback/tailnet 且 systemd 持有的监听实存（H1）。
 tsm_sshd_bind_check() {
   local config addrs addr class bad=0 tailnet_found=0 ts_ssh=0
   local data proto port process endpoint live_tailnet=0
-  local -a tailnet_endpoints=()
+  local -a tailnet_endpoints=() socket_endpoints=()
+  local socket_rc=1 socket_out="" socket_mode=0 ep ehost eport
   printf '== SSH 绑定校验 ==\n'
   if declare -F tsm_tailscale_ssh_enabled >/dev/null && tsm_tailscale_ssh_enabled; then
     ts_ssh=1
@@ -46,7 +310,7 @@ tsm_sshd_bind_check() {
   # 通道由 tailscaled 应答，不是「sshd 默认全地址监听」，不许
   # 永久误诊 rc=2。无 sshd 且 Tailscale SSH 未启用是无管理
   # 通道，报注意 rc=1，同样不是暴露。
-  if ! tsm_have sshd; then
+  if ! tsm_have_cmd sshd; then
     if ((ts_ssh)); then
       printf '[正常] 未检测到 sshd，Tailscale SSH 已启用，管理通道由 tailscaled 在 tailnet 地址上应答。\n'
       return 0
@@ -54,15 +318,29 @@ tsm_sshd_bind_check() {
     printf '[注意] 未检测到 sshd 且 Tailscale SSH 未启用：当前无 SSH 管理通道（锁网前必须先备好其一）。\n'
     return 1
   fi
-  config=$(tsm_timeout 10 sshd -T 2>/dev/null) || {
+  config=$(tsm_timeout 10 tsm_cmd sshd -T 2>/dev/null) || {
     printf '[无法判定] sshd -T 执行失败，不能确认 SSH 配置。\n'
     return 1
   }
   addrs=$(printf '%s\n' "$config" | tsm_sshd_listen_parse)
+  # ssh.socket 映射（H1）：socket activation 时监听
+  # 以 socket unit 为准，sshd_config ListenAddress
+  # 不决定实际监听；但已写公网 ListenAddress 时
+  # standalone 启动仍可能公网监听，不放行（见下）。
+  socket_rc=0
+  socket_out=$(_tsm_ssh_socket_endpoints) || socket_rc=$?
+  if ((socket_rc == 0)); then
+    while IFS= read -r ep; do
+      [[ -n $ep ]] && socket_endpoints+=("$ep")
+    done <<<"$socket_out"
+  fi
   if [[ -z $addrs ]]; then
-    printf '[不合规] sshd 未显式设置 ListenAddress（默认全地址监听，含公网）。\n'
-    printf '修复指引：在 vhm 中将 sshd 改绑 tailnet 地址，或手动在 sshd_config 设置 ListenAddress <tailnet地址> 后重载 sshd；改前先验证 tailnet SSH 能通。\n'
-    return 2
+    if ((socket_rc != 0)); then
+      printf '[不合规] sshd 未显式设置 ListenAddress（默认全地址监听，含公网），且无可确认的 ssh.socket tailnet 改绑映射。\n'
+      printf '修复指引：socket activation 形态按 README 写 ssh.socket drop-in（清空默认监听、只绑 <tailnet地址>:22、FreeBind=true）后重启 ssh.socket；或在 sshd_config 设置 ListenAddress <tailnet地址> 后重载 sshd；改前先验证 tailnet SSH 能通。\n'
+      return 2
+    fi
+    socket_mode=1
   fi
   while IFS= read -r addr; do
     [[ -n $addr ]] || continue
@@ -89,6 +367,36 @@ tsm_sshd_bind_check() {
     printf '修复指引：在 vhm 中将 sshd 改绑 tailnet 地址；本项目不代改 sshd 配置。\n'
     return 2
   fi
+  if ((socket_rc == 0)); then
+    for ep in "${socket_endpoints[@]}"; do
+      ehost=${ep%|*} eport=${ep##*|}
+      class=$(tsm_addr_class "$ehost")
+      case $class in
+        tailnet)
+          tailnet_found=1
+          tailnet_endpoints+=("$ep")
+          printf '[正常] ssh.socket ListenStream %s:%s（%s，socket activation）\n' \
+            "$(tsm_strip_ctrl "$ehost")" "$eport" \
+            "$(tsm_class_label "$class")" ;;
+        loopback)
+          printf '[正常] ssh.socket ListenStream %s:%s（%s，socket activation）\n' \
+            "$(tsm_strip_ctrl "$ehost")" "$eport" \
+            "$(tsm_class_label "$class")" ;;
+        *)
+          bad=$((bad + 1))
+          printf '[不合规] ssh.socket ListenStream %s:%s（%s，socket activation 实际监听）\n' \
+            "$(tsm_strip_ctrl "$ehost")" "$eport" \
+            "$(tsm_class_label "$class")" ;;
+      esac
+    done
+    if ((bad > 0)); then
+      printf '修复指引：按 README 改 ssh.socket drop-in 只绑 tailnet 地址（先 ListenStream= 清空默认监听），daemon-reload 后重启 ssh.socket 并验证新连接。\n'
+      return 2
+    fi
+  elif ((socket_rc == 2)); then
+    printf '[无法判定] ssh.socket 存在但监听映射无法可靠解析（Service 映射异常/文件信任/形态异常），不能确认 SSH 实际监听。按 README 核对 ssh.socket drop-in，或停用 socket activation 改 sshd_config ListenAddress。\n'
+    return 1
+  fi
   if ((tailnet_found == 0 && ts_ssh == 0)); then
     printf '[不合规] sshd 未监听任何 tailnet 地址（仅 loopback 时锁网后 tailnet SSH 连不上）。\n'
     printf '修复指引：在 vhm 中给 sshd 增加 ListenAddress <tailnet地址> 并验证能通；或启用 Tailscale SSH。\n'
@@ -100,8 +408,30 @@ tsm_sshd_bind_check() {
   }
   while IFS=$'\t' read -r proto addr port class process; do
     [[ $proto == tcp ]] || continue
-    if [[ ",$process," != *",sshd,"* && ",$process," != *",sshd-session,"* ]]; then
+    if [[ ",$process," != *",sshd,"* && ",$process," != *",sshd-session,"* && ",$process," != *",systemd,"* ]]; then
       continue
+    fi
+    if [[ ",$process," == *",systemd,"* && ",$process," != *",sshd,"* && ",$process," != *",sshd-session,"* ]]; then
+      # systemd 持有的监听只认 ssh.socket 声明端点
+      # （H1）；未声明的公网/内网监听任意端口判
+      # 不合规（第二十九轮全端口核对）。
+      local declared=0
+      for ep in "${socket_endpoints[@]}"; do
+        [[ $ep == "${addr,,}|$port" ]] && declared=1
+      done
+      if ((declared == 0)); then
+        # 全端口核对（第二十九轮中危 1）：采信 socket
+        # 声明时，systemd 持有的未声明公网/内网监听
+        # 任意端口都判不合规（无法证明不是 ssh.socket
+        # 未改绑净；其他 socket-activated 公网服务
+        # 在此口径 fail-closed，README 披露）。
+        if [[ $class != loopback && $class != tailnet ]]; then
+          bad=$((bad + 1))
+          printf '[不合规] systemd 实际监听 %s:%s（%s）未在 ssh.socket 声明端点内，无法证明不是 ssh.socket 未改绑净或 drop-in 未生效。\n' \
+            "$(tsm_strip_ctrl "$addr")" "$(tsm_strip_ctrl "$port")" "$(tsm_class_label "$class")"
+        fi
+        continue
+      fi
     fi
     case $class in
       tailnet)
@@ -129,10 +459,14 @@ tsm_sshd_bind_check() {
       return 0
     fi
     printf '[无法判定] 未发现与 ListenAddress 地址及端口一致、由 sshd/sshd-session 持有的 tailnet TCP 监听，不能证明管理通道已就绪。\n'
-    printf '修复指引：检查服务是否运行、是否已重载及实际启动参数；systemd socket activation 须人工核对其服务映射，或启用 Tailscale SSH。\n'
+    printf '修复指引：检查服务是否运行、是否已重载及实际启动参数；socket activation 须核对 ssh.socket drop-in 已生效（daemon-reload + restart ssh.socket 后 ss 只剩 tailnet 监听），或启用 Tailscale SSH。\n'
     return 1
   fi
-  printf 'SSH 绑定合规（tailnet 监听实存）。\n'
+  if ((socket_mode)); then
+    printf 'SSH 绑定合规（ssh.socket socket activation，systemd 持有的 tailnet 监听实存）。\n'
+  else
+    printf 'SSH 绑定合规（tailnet 监听实存）。\n'
+  fi
   return 0
 }
 
@@ -482,7 +816,10 @@ _tsm_cloudflared_config_binding() {
             fi
           fi
           ;;
-        url|hostname)
+        # --unix-socket（第二十三轮中危 3）：单服务
+        # unix socket 转发同 --url，ingress 不是完整
+        # 路由来源；取值 flag，消费下一个参数。
+        url|hostname|unix-socket)
           url_flag=1
           if ((inline == 0)); then
             if ((i + 1 < ${#args[@]})); then
@@ -527,7 +864,7 @@ _tsm_cloudflared_config_binding() {
         region|edge|edge-bind-address|edge-ip-version|\
         dns-resolver-addrs|ha-connections|lb-pool|tag|\
         label|name|id|origin-ca-pool|origin-server-name|\
-        http-host-header|unix-socket|proxy-connect-timeout|\
+        http-host-header|proxy-connect-timeout|\
         proxy-tls-timeout|proxy-tcp-keepalive|\
         proxy-keepalive-connections|proxy-keepalive-timeout|\
         socks5-port|icmpv4-src|icmpv6-src|max-active-flows|\
@@ -609,7 +946,17 @@ _tsm_cloudflared_config_binding() {
         while IFS= read -r -d '' env_entry || [[ -n $env_entry ]]; do
           case $env_entry in
             TUNNEL_TOKEN=?*|TUNNEL_TOKEN_FILE=?*) remote=1 ;;
-            TUNNEL_URL=?*|TUNNEL_HOSTNAME=?*) url_flag=1 ;;
+            TUNNEL_URL=?*|TUNNEL_HOSTNAME=?*|TUNNEL_UNIX_SOCKET=?*)
+              url_flag=1 ;;
+            # 模式环境变量（第二十三轮中危 3）：与
+            # --bastion 等 flag 同口径，显式 false/0/
+            # 空值不算开启，畸形值保守按开启。
+            TUNNEL_BASTION=*|TUNNEL_SOCKS5=*|TUNNEL_HELLO_WORLD=*|TUNNEL_QUICK_TUNNEL=*)
+              case ${env_entry#*=} in
+                ''|[Ff][Aa][Ll][Ss][Ee]|0) ;;
+                *) mode_flag=1 ;;
+              esac
+              ;;
           esac
           env_entry=""
           env_count=$((env_count + 1))
@@ -634,12 +981,12 @@ _tsm_cloudflared_config_binding() {
     fi
     if ((url_flag)); then
       [[ -n $reason ]] ||
-        reason="运行中 cloudflared 带 --url/--hostname（或对应环境变量）的快速隧道/单服务转发形态，被核对配置的 ingress 不是其完整路由来源，无法判定，请人工核对该进程实际转发目标"
+        reason="运行中 cloudflared 带 --url/--hostname/--unix-socket（或对应环境变量）的快速隧道/单服务转发形态，被核对配置的 ingress 不是其完整路由来源，无法判定，请人工核对该进程实际转发目标"
       continue
     fi
     if ((mode_flag)); then
       [[ -n $reason ]] ||
-        reason="运行中 cloudflared 带 --bastion/--socks5/--hello-world/--quick-tunnel 模式 flag（bastion/socks 代理或试用隧道绕过 ingress 路由），被核对配置的 ingress 不是其完整路由来源，无法判定，请人工核对该进程实际转发目标"
+        reason="运行中 cloudflared 带 --bastion/--socks5/--hello-world/--quick-tunnel 模式 flag（或对应环境变量）（bastion/socks 代理或试用隧道绕过 ingress 路由），被核对配置的 ingress 不是其完整路由来源，无法判定，请人工核对该进程实际转发目标"
       continue
     fi
     if ((not_run)); then

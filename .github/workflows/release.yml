@@ -1,0 +1,157 @@
+name: Release
+
+# 推送 v* tag 时构建发布附件（tarball + zip + SHA256SUMS）并上传到
+# 对应 GitHub Release，上传后回下载做 sha256sum -c 与逐字节比对。
+#
+# 验签取舍（fail-closed）：docs/maintainer-allowed-signers 不存在时
+# 本 workflow 直接失败，不构建、不上传。理由：本项目以 root 改防火墙，
+# 开源发布附件必须可验；无签名钥匙时允许发布，等于让用户下载无法
+# 核对来源的 root 脚本，且首个未签名版本会成为后续签名自更新的
+# 信任起点污染。代价是维护者必须先完成 docs/维护者签名.md 的钥匙
+# 生成/注册/allowed-signers 落盘，才能打第一个 release tag——这是
+# 有意的顺序约束，不是 bug。不要为了赶发布把这里改成警告放行。
+#
+# 已发布保护（第二十六轮中危 8 + 第二十七轮中危 11）：
+# Release 已手动发布后重跑 workflow 一律失败，绝不
+# --clobber 静默替换已发布附件字节；draft 预存附件同样
+# 失败（防污染），须人工检查删除 draft 后重跑。预检走
+# list releases（.github/scripts/release-preflight.sh）：
+# 按 tag 查询的端点不返回 draft，此前 draft 分支是死代码。checkout 不持久化凭据（persist-credentials:
+# false），需要鉴权的步骤显式用 GH_TOKEN。
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: verify tag signature (fail-closed without allowed-signers)
+        run: |
+          if [[ ! -f docs/maintainer-allowed-signers ]]; then
+            echo "::error::docs/maintainer-allowed-signers 不存在，签名未设置，拒绝构建发布附件。维护者先按 docs/维护者签名.md 完成钥匙生成、GitHub Signing Key 注册与 allowed-signers 落盘，再重新打签名 tag。"
+            exit 1
+          fi
+          git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers \
+            verify-tag "$GITHUB_REF_NAME"
+          # cutover..HEAD 逐提交验签（第二十九轮中危
+          # 10）：cutover 唯一数据源 update.sh，严格
+          # 提取绝不 source 树内代码；为空/畸形拒绝
+          # （首版前先按 docs/维护者签名.md 填 cutover，
+          # 无首版例外）。cutover 本身是首个签名提交，
+          # 一并自证。纪律闸不是信任根（见头注释）。
+          cutover=$(sed -nE 's/^TSM_UPDATE_CUTOVER="([0-9a-f]{40})"$/\1/p' scripts/lib/update.sh)
+          if [[ -z $cutover || $(grep -c . <<<"$cutover") != 1 ]]; then
+            echo "::error::TSM_UPDATE_CUTOVER 缺失/畸形/多行，拒绝发布。维护者先按 docs/维护者签名.md 填入首个签名提交哈希再打 tag。"
+            exit 1
+          fi
+          git merge-base --is-ancestor "$cutover" HEAD || {
+            echo "::error::cutover $cutover 不是 HEAD 祖先，拒绝发布。"; exit 1; }
+          for c in "$cutover" $(git rev-list "$cutover..HEAD"); do
+            git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers \
+              verify-commit "$c" >/dev/null || {
+              echo "::error::提交 $c 未通过签名验证，拒绝发布。"; exit 1; }
+          done
+          echo "cutover..HEAD 逐提交验签通过（cutover=$cutover）"
+      - name: check tag commit is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # checkout 未持久化凭据，fetch 显式带 token 鉴权
+          # （公开仓库匿名也可拉，但不依赖仓库可见性）。
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            fetch --no-tags "https://github.com/$GITHUB_REPOSITORY.git" \
+            main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_REF_NAME^{commit}" origin/main; then
+            echo "::error::tag $GITHUB_REF_NAME 的提交不在 main 上，拒绝发布（游离分支签名 tag 不发布）。"
+            exit 1
+          fi
+      - name: check VERSION matches tag
+        run: |
+          ver="$(cat VERSION)"
+          [[ $(grep -c . VERSION) == 1 && $ver =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]] || {
+            echo "::error::VERSION 格式异常：$ver"; exit 1; }
+          if [[ "v$ver" != "$GITHUB_REF_NAME" ]]; then
+            echo "::error::VERSION ($ver) 与 tag ($GITHUB_REF_NAME) 不一致，拒绝发布。"
+            exit 1
+          fi
+      - name: preflight existing release state (list releases, drafts visible)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/release-preflight.sh
+      - name: shellcheck (pinned, same as CI)
+        run: |
+          ver=v0.10.0
+          sha256=6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
+          curl -fsSL --proto '=https' --tlsv1.2 \
+            -o "/tmp/shellcheck-${ver}.linux.x86_64.tar.xz" \
+            "https://github.com/koalaman/shellcheck/releases/download/${ver}/shellcheck-${ver}.linux.x86_64.tar.xz"
+          printf '%s  %s\n' "$sha256" "/tmp/shellcheck-${ver}.linux.x86_64.tar.xz" | sha256sum -c -
+          tar -xJf "/tmp/shellcheck-${ver}.linux.x86_64.tar.xz" \
+            --strip-components=1 -C /tmp "shellcheck-${ver}/shellcheck"
+          /tmp/shellcheck -x --source-path=scripts --severity=warning \
+            run.sh scripts/*-manager.sh scripts/tvm-common.sh scripts/lib/*.sh tests/*.sh .github/scripts/*.sh
+      - name: tests
+        run: bash tests/check.sh
+      - name: build tarball, zip and SHA256SUMS
+        run: |
+          mkdir -p dist
+          prefix="tailscale-vps-manager-${GITHUB_REF_NAME}"
+          git archive --format=tar.gz --prefix="${prefix}/" \
+            -o "dist/${prefix}.tar.gz" "$GITHUB_REF_NAME"
+          git archive --format=zip --prefix="${prefix}/" \
+            -o "dist/${prefix}.zip" "$GITHUB_REF_NAME"
+          # SHA256SUMS 只生成一次；回下载校验以它为准，不在
+          # 校验阶段重新生成。注意 SHA256SUMS 与附件同渠道，
+          # 只防损坏不防替换，真实性靠签名 tag（README 校验节）。
+          (cd dist && sha256sum "${prefix}.tar.gz" "${prefix}.zip" > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - name: upload to release (draft if newly created, never clobber)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 上传前复查（构建/测试期间可能被手动发布或塞附件），
+          # 与预检同一脚本同一口径（list releases，draft 可见）。
+          state=$(bash .github/scripts/release-preflight.sh)
+          if [[ $state == none ]]; then
+            # --verify-tag：tag 必须已存在于远端，绝不让
+            # gh 顺手在默认分支新建 tag 冒充发布 tag。
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+              --title "$GITHUB_REF_NAME" \
+              --notes "附件由 release.yml 构建并回下载校验；发布说明待维护者补齐后手动发布。校验说明：SHA256SUMS 与附件同渠道，只防损坏不防替换；来源真实性靠签名 tag，见 README「下载附件时如何校验并安装」。"
+          elif [[ $state != draft-empty ]]; then
+            echo "::error::release-preflight 输出未知状态：$state，拒绝上传。"
+            exit 1
+          fi
+          # 不带 --clobber：同名附件已存在时 upload 自身失败，第二道闸。
+          gh release upload "$GITHUB_REF_NAME" dist/*
+      - name: download back and verify (asset set, sha256sum -c, byte compare)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p verify
+          gh release download "$GITHUB_REF_NAME" --dir verify --clobber
+          prefix="tailscale-vps-manager-${GITHUB_REF_NAME}"
+          expected=$(printf '%s\n' SHA256SUMS "${prefix}.tar.gz" "${prefix}.zip" | sort)
+          actual=$(ls verify | sort)
+          if [[ $actual != "$expected" ]]; then
+            echo "::error::Release 附件集合与期望不一致（多/少附件），拒绝视为发布成功。期望：$expected 实际：$actual"
+            exit 1
+          fi
+          (cd verify && sha256sum -c SHA256SUMS)
+          for f in dist/*; do
+            cmp "$f" "verify/$(basename "$f")"
+          done
+          echo "回下载校验通过：附件集合精确、SHA256SUMS 与逐字节比对一致。"
+          echo "::notice::若 Release 仍为 draft，请维护者补齐 Release notes 后手动发布；已发布 tag 不得移动，附件有误须发新版本。"

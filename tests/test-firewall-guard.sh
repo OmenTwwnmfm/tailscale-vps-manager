@@ -11,6 +11,7 @@ export TSM_GUARD_STATE=$TSM_STATE/guard.state
 export TSM_FW_SNAPSHOT=$TSM_STATE/firewall.snapshot
 export TSM_LOG=$TSM_STATE/manager.log
 export TSM_LOCK=$TSM_STATE/manager.lock
+export TSM_DOCKER_BRIDGES=br-0123456789ab
 # shellcheck source=../scripts/tvm-common.sh
 source scripts/tvm-common.sh
 for m in status audit firewall guard vhm-link; do tsm_load_lib "$m"; done
@@ -33,24 +34,95 @@ tsm_guard_lock_intact() { return 0; }
 # sshd 进程启动时刻为当前时间+5s、starttime ticks 为
 # 当前阈值+1000；旧状态/旧会话/时钟跳变形态在第十五
 # 至十七轮段用真实函数构造（不经 wrapper 补阈值）。
+_install_write_state_wrapper() {
 eval "$(declare -f tsm_guard_write_state |
   sed '1s/^tsm_guard_write_state/_tsm_guard_write_state_real/')"
+# 第三十一轮 A3：手工 pending/confirmed 夹具默认带
+# 完整证据（代次+快照哈希，pending 另含基线哈希），
+# 与 audit/bootcheck 内容级证据校验口径对齐；快照
+# 缺失/无效/后端不符时不补（legacy/坏快照形态由
+# 各段自行构造）。输出 "gen hash" 或空。
+_fixture_evidence() { # backend
+  local backend gen hash
+  [[ -f $TSM_FW_SNAPSHOT && ! -L $TSM_FW_SNAPSHOT ]] ||
+    return 0
+  backend=$(tsm_fw_snapshot_backend 2>/dev/null || true)
+  [[ $backend == "$1" ]] || return 0
+  chmod 600 "$TSM_FW_SNAPSHOT" 2>/dev/null || true
+  tsm_fw_snapshot_validate "$backend" 2>/dev/null ||
+    return 0
+  gen=$(tsm_fw_snapshot_meta generation 2>/dev/null ||
+    true)
+  if [[ -z $gen ]]; then
+    gen='gen-fixture'
+    sed -i '/^# generation=$/d' "$TSM_FW_SNAPSHOT"
+    sed -i "1a # generation=$gen" "$TSM_FW_SNAPSHOT"
+    tsm_fw_snapshot_validate "$backend" 2>/dev/null ||
+      return 0
+  fi
+  hash=$(_tsm_file_sha256 "$TSM_FW_SNAPSHOT" || true)
+  [[ -n $hash ]] && printf '%s %s' "$gen" "$hash"
+  return 0
+}
 tsm_guard_write_state() {
+  # 第三十一轮：只补手工夹具写入（调用方为本测试文件）；
+  # guard 内部写入（confirm/lock 等）走真实口径，
+  # 不污染 legacy 形态夹具（快照代次插入等）。
+  if [[ ${BASH_SOURCE[1]:-} != *test-firewall-guard.sh ]]; then
+    _tsm_guard_write_state_real "$@"
+    return
+  fi
+  # 第二十九轮：手工 pending 同步补空基线哈希，
+  # 与 state_format=2 完整证据口径对齐。
+  # 第三十一轮：快照有效时补齐代次/快照哈希，
+  # 基线哈希按基线文件实际内容算。
+  local _empty_hash="" _gen="" _snap_hash="" _base_hash=""
+  local -a _ev=()
+  if [[ ${4:-} == pending || ${4:-} == confirmed ]] &&
+     [[ -z ${9:-} ]]; then
+    read -ra _ev <<<"$(_fixture_evidence "$1")"
+    _gen=${_ev[0]:-} _snap_hash=${_ev[1]:-}
+  fi
+  if grep -q '^state_format=2$' "$TSM_GUARD_STATE" 2>/dev/null; then
+    _empty_hash=$(printf '' | sha256sum | awk '{print $1}')
+  fi
   if [[ ${4:-} == pending && -z ${6:-} ]]; then
     : >"$TSM_GUARD_STATE.baseline"
+    _base_hash=$_empty_hash
+    [[ -n $_base_hash ]] ||
+      _base_hash=$(printf '' | sha256sum | awk '{print $1}')
     _tsm_guard_write_state_real "$1" "$2" "$3" "$4" "${5:-}" \
       "$(date +%s)" "$(date +%s)" \
-      "$(_tsm_guard_lock_uptime_ticks_now)"
-  elif [[ ${4:-} == pending && -z ${7:-} ]]; then
-    _tsm_guard_write_state_real "$@" "$(date +%s)" \
-      "$(_tsm_guard_lock_uptime_ticks_now)"
-  elif [[ ${4:-} == pending && -z ${8:-} ]]; then
-    _tsm_guard_write_state_real "$@" \
-      "$(_tsm_guard_lock_uptime_ticks_now)"
+      "$(_tsm_guard_lock_uptime_ticks_now)" \
+      "$_gen" "$_snap_hash" "$_base_hash"
+  elif [[ ${4:-} == pending && $# -le 8 ]]; then
+    if [[ -f $TSM_GUARD_STATE.baseline &&
+          ! -L $TSM_GUARD_STATE.baseline ]]; then
+      _base_hash=$(_tsm_file_sha256 \
+        "$TSM_GUARD_STATE.baseline" || true)
+    fi
+    [[ -n $_base_hash ]] || _base_hash=$_empty_hash
+    local -a _args=("$@")
+    # lock_epoch/boot/ticks 缺省（未传参）补当前阈值，
+    # 显式传 0 的旧 pending 形态不改（同旧口径）。
+    ((${#_args[@]} < 6)) && _args+=("$(date +%s)")
+    ((${#_args[@]} < 7)) && _args+=("$(date +%s)")
+    ((${#_args[@]} < 8)) &&
+      _args+=("$(_tsm_guard_lock_uptime_ticks_now)")
+    _tsm_guard_write_state_real "${_args[@]}" \
+      "$_gen" "$_snap_hash" "$_base_hash"
+  elif [[ ${4:-} == confirmed && $# -le 8 &&
+          -n $_gen ]]; then
+    local -a _cargs=("$@")
+    while ((${#_cargs[@]} < 8)); do _cargs+=(0); done
+    _tsm_guard_write_state_real "${_cargs[@]}" \
+      "$_gen" "$_snap_hash" ""
   else
     _tsm_guard_write_state_real "$@"
   fi
 }
+}
+_install_write_state_wrapper
 _tsm_confirm_process_start_epoch() { printf '%s' $(( $(date +%s) + 5 )); }
 _tsm_confirm_process_starttime_ticks() {
   local t
@@ -113,7 +185,7 @@ check "未知后端报错" 1 "$rc"
 
 # --- dry-run 不执行 ---
 export TSM_FW_BACKEND=iptables
-output_text=$(tsm_lock --dry-run)
+output_text=$(tsm_lock --dry-run 2>&1 || true)
 check_contains "dry-run 打印计划" "dry-run" "$output_text"
 check "dry-run 无 guard 状态" "" "$(cat "$TSM_GUARD_STATE" 2>/dev/null || true)"
 rc=0; tsm_lock --bogus >/dev/null 2>&1 || rc=$?
@@ -168,13 +240,22 @@ case "$*" in
 -A TSM-LOCK -i lo -j ACCEPT
 -A TSM-LOCK -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A TSM-LOCK -i tailscale0 -j ACCEPT
+-A TSM-LOCK -p udp --sport 67 --dport 68 -j ACCEPT
+-A TSM-LOCK -p udp --sport 547 --dport 546 -j ACCEPT
+-A TSM-LOCK -p ipv6-icmp -m icmp6 --icmpv6-type destination-unreachable -j ACCEPT
+-A TSM-LOCK -p ipv6-icmp -m icmp6 --icmpv6-type packet-too-big -j ACCEPT
+-A TSM-LOCK -p ipv6-icmp -m icmp6 --icmpv6-type time-exceeded -j ACCEPT
+-A TSM-LOCK -p ipv6-icmp -m icmp6 --icmpv6-type parameter-problem -j ACCEPT
+-A TSM-LOCK -s fe80::/10 -p ipv6-icmp -m icmp6 --icmpv6-type router-advertisement -j ACCEPT
+-A TSM-LOCK -s fe80::/10 -p ipv6-icmp -m icmp6 --icmpv6-type neighbour-solicitation -j ACCEPT
+-A TSM-LOCK -s fe80::/10 -p ipv6-icmp -m icmp6 --icmpv6-type neighbour-advertisement -j ACCEPT
 -A TSM-LOCK -j DROP
 -A DOCKER-USER -j TSM-FWD
 -A TSM-FWD -i lo -j ACCEPT
 -A TSM-FWD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A TSM-FWD -i tailscale0 -j ACCEPT
 -A TSM-FWD -i docker0 -j RETURN
--A TSM-FWD -i br-+ -j RETURN
+-A TSM-FWD -i br-0123456789ab -j RETURN
 -A TSM-FWD -j DROP
 RULES
     else
@@ -261,6 +342,15 @@ check_not_contains "M2 不全量 iptables-restore" "iptables-restore" "$restore_
 check_contains "N2 恢复 FORWARD 跳转原位置" "_tsm_pos=2" "$restore_plan"
 check_contains "M8 恢复插入位置 clamp" '-I FORWARD "$_tsm_pos" -j DOCKER-USER' "$restore_plan"
 check_contains "恢复重复跳转全删" "while iptables -w 5 -C INPUT -j TSM-LOCK" "$restore_plan"
+# 第二十三轮中危 2：existed=1 时恢复计划先重建 DOCKER-USER
+# 空链（锁定期间链被删也能自愈），且重建在 FORWARD 跳转
+# 重插之前。
+check_contains "第二十三轮2 恢复重建 DOCKER-USER" \
+  "iptables -w 5 -N DOCKER-USER 2>/dev/null || iptables -w 5 -S DOCKER-USER >/dev/null" "$restore_plan"
+rc=0
+awk '/-N DOCKER-USER/{n=NR} /-I FORWARD/{i=NR} END{exit !(n && i && n<i)}' \
+  <<<"$restore_plan" || rc=$?
+check "第二十三轮2 重建先于 FORWARD 重插" 0 "$rc"
 
 # --- guard 状态机：超时回滚 ---
 printf '# tsm firewall snapshot v2 backend=iptables\n# state=pre-lock\n# input_policy_v4=ACCEPT\n# input_policy_v6=ACCEPT\n# docker_user_existed_v4=1\n# docker_user_jump_existed_v4=1\n# docker_user_existed_v6=1\n# docker_user_jump_existed_v6=1\n# --- iptables -w 5 -S ---\n-P INPUT ACCEPT\n# --- iptables -w 5 -t nat -S ---\n-P PREROUTING ACCEPT\n# --- iptables-save ---\n*filter\nCOMMIT\n# --- ip6tables -w 5 -S ---\n-P INPUT ACCEPT\n# --- ip6tables -w 5 -t nat -S ---\n-P PREROUTING ACCEPT\n# --- ip6tables-save ---\n*filter\nCOMMIT\n' >"$TSM_FW_SNAPSHOT"
@@ -328,6 +418,13 @@ kill "$innocent" 2>/dev/null || true
 rm -f "$TSM_FW_SNAPSHOT"
 rc=0; tsm_fw_restore iptables >/dev/null 2>&1 || rc=$?
 check "无快照 restore 报错" 1 "$rc"
+# 第二十八轮：confirm 验快照完整性，后续 confirm
+# 夹具须有完整快照，恢复生成一份。
+r28_gen=$(tsm_guard_read generation 2>/dev/null || true)
+tsm_fw_snapshot iptables "$r28_gen" >/dev/null 2>&1 || true
+r28_hash=$(_tsm_file_sha256 "$TSM_FW_SNAPSHOT" 2>/dev/null || true)
+tsm_guard_write_state iptables 0 0 confirmed "" 0 0 0 \
+  "$r28_gen" "$r28_hash"
 
 # 密钥过期判定
 rc=0; tsm_key_expiry_ok "0001-01-01T00:00:00Z" || rc=$?
@@ -461,7 +558,12 @@ check "R2 先建链后恢复跳转" 1 "$([[ $recreate_line -lt $restore_jump_lin
 # --- R3 重应用幂等：锁定完整时跳过，不 flush 不重复应用 ---
 tsm_guard_lock_intact() { return 0; }
 : >"$exec_log"
-tsm_guard_write_state iptables 0 0 confirmed ""
+# 第三十一轮 A3：confirmed 夹具带完整证据（代次+
+# 快照哈希），bootcheck 证据校验通过才 rc=0。
+printf '# tsm firewall snapshot v4 backend=iptables time=2026-01-01T00:00:00+00:00\n# state=pre-lock\n# backend=iptables\n# generation=gen-r3\n# input_policy_v4=ACCEPT\n# docker_user_existed_v4=0\n# docker_user_jump_existed_v4=0\n# input_lock_jump_positions_v4=\n# forward_docker_user_jump_positions_v4=\n# docker_user_fwd_jump_positions_v4=\n# input_policy_v6=absent\n# docker_user_existed_v6=0\n# docker_user_jump_existed_v6=0\n# input_lock_jump_positions_v6=\n# forward_docker_user_jump_positions_v6=\n# docker_user_fwd_jump_positions_v6=\n# --- iptables -w 5 -S ---\n-P INPUT ACCEPT\n# --- iptables -w 5 -t nat -S ---\n# --- iptables-save ---\n# tsm-snapshot-complete=1\n' >"$TSM_FW_SNAPSHOT"
+chmod 600 "$TSM_FW_SNAPSHOT"
+tsm_guard_write_state iptables 0 0 confirmed "" 0 0 0 \
+  gen-r3 "$(_tsm_file_sha256 "$TSM_FW_SNAPSHOT")" ""
 tsm_guard_bootcheck
 check "R3 锁定完整跳过重应用" "" "$(cat "$exec_log")"
 tsm_guard_bootcheck
@@ -564,17 +666,22 @@ check "M3 未知状态 bootcheck 不覆盖" "confirmd" "$(tsm_guard_read status)
 printf '# tsm firewall snapshot v3 backend=iptables\n# state=pre-lock\n# input_policy_v4=ACCEPT\n# input_policy_v6=ACCEPT\n# docker_user_existed_v4=1\n# docker_user_jump_existed_v4=1\n# docker_user_existed_v6=1\n# docker_user_jump_existed_v6=1\n# forward_docker_user_jump_positions_v4=1\n# forward_docker_user_jump_positions_v6=1\n# --- iptables -w 5 -S ---\n-P INPUT ACCEPT\n# --- iptables -w 5 -t nat -S ---\n-P PREROUTING ACCEPT\n# --- iptables-save ---\n*filter\nCOMMIT\n# --- ip6tables -w 5 -S ---\n-P INPUT ACCEPT\n# --- ip6tables -w 5 -t nat -S ---\n-P PREROUTING ACCEPT\n# --- ip6tables-save ---\n*filter\nCOMMIT\n' >"$TSM_FW_SNAPSHOT"
 printf 'backend=iptables\r\ndeadline_epoch=1\r\ntimer_pid=0\r\ntimer_kind=\r\nstatus=pending\r\n' >"$TSM_GUARD_STATE"
 check "M3 status 剥 CR" "pending" "$(tsm_guard_status)"
-tsm_guard_bootcheck >/dev/null 2>&1
+# legacy 无证据 pending：回滚照常成功，但证据
+# 失败携带终局 2（第三十三轮 A3）。
+rc=0; tsm_guard_bootcheck >/dev/null 2>&1 || rc=$?
+check "M3 pending CR 过期回滚证据终局" 2 "$rc"
 check "M3 pending CR 过期回滚" "rolled-back" "$(tsm_guard_read status)"
 future=$(( $(date +%s) + 600 ))
 printf 'backend=iptables\ndeadline_epoch=%s\ntimer_pid=0\ntimer_kind=\nstatus=pendingX\n' "$future" >"$TSM_GUARD_STATE"
-tsm_guard_bootcheck >/dev/null 2>&1
+rc=0; tsm_guard_bootcheck >/dev/null 2>&1 || rc=$?
+check "M3 pending 形似损坏回滚证据终局" 2 "$rc"
 check "M3 pending 形似损坏强制回滚" "rolled-back" "$(tsm_guard_read status)"
 
 # --- M3 backend 损坏回退快照后端；双坏明确失败 ---
 printf 'backend=bogus\ndeadline_epoch=1\ntimer_pid=0\ntimer_kind=\nstatus=pending\n' >"$TSM_GUARD_STATE"
 check "M3 有效后端回退快照" "iptables" "$(tsm_guard_effective_backend)"
-tsm_guard_bootcheck >/dev/null 2>&1
+rc=0; tsm_guard_bootcheck >/dev/null 2>&1 || rc=$?
+check "M3 backend 损坏回滚证据终局" 2 "$rc"
 check "M3 backend 损坏靠快照回滚" "rolled-back" "$(tsm_guard_read status)"
 printf '# tsm firewall snapshot v3 backend=bogus\n# state=pre-lock\n' >"$TSM_FW_SNAPSHOT"
 printf 'backend=bogus\ndeadline_epoch=1\ntimer_pid=0\ntimer_kind=\nstatus=pending\n' >"$TSM_GUARD_STATE"
@@ -584,6 +691,10 @@ check "M3 backend 双坏留 rollback-failed" "rollback-failed" "$(tsm_guard_read
 
 # --- M3 audit 状态一致性 ---
 # audit 查 boot unit 存在与内容：先装 unit 再测 confirmed 绿
+# 第三十一轮 A3：confirmed 夹具须带完整证据，先备
+# 有效快照（wrapper 据此补代次/哈希）。
+printf '# tsm firewall snapshot v4 backend=iptables time=2026-01-01T00:00:00+00:00\n# state=pre-lock\n# backend=iptables\n# generation=gen-m3\n# input_policy_v4=ACCEPT\n# docker_user_existed_v4=0\n# docker_user_jump_existed_v4=0\n# input_lock_jump_positions_v4=\n# forward_docker_user_jump_positions_v4=\n# docker_user_fwd_jump_positions_v4=\n# input_policy_v6=absent\n# docker_user_existed_v6=0\n# docker_user_jump_existed_v6=0\n# input_lock_jump_positions_v6=\n# forward_docker_user_jump_positions_v6=\n# docker_user_fwd_jump_positions_v6=\n# --- iptables -w 5 -S ---\n-P INPUT ACCEPT\n# --- iptables -w 5 -t nat -S ---\n# --- iptables-save ---\n# tsm-snapshot-complete=1\n' >"$TSM_FW_SNAPSHOT"
+chmod 600 "$TSM_FW_SNAPSHOT"
 tsm_guard_write_state iptables 0 0 confirmed ""
 rc=0; tsm_guard_audit_check 0 >/dev/null 2>&1 || rc=$?
 if tsm_systemd_available; then
@@ -601,6 +712,9 @@ tsm_guard_write_state iptables 0 0 rollback-failed ""
 rc=0; tsm_guard_audit_check 1 >/dev/null || rc=$?
 check "M3 rollback-failed audit 红" 2 "$rc"
 future=$(( $(date +%s) + 600 ))
+# 第四十七轮跨状态防洗白：rollback-failed 剥核心
+# 后直写 pending 被拒，构造 pending 前先终态解锁
+tsm_guard_write_state iptables 0 0 unlocked ""
 tsm_guard_write_state bogus "$future" 0 pending ""
 rc=0; tsm_guard_audit_check 0 >/dev/null || rc=$?
 check "M3 pending backend 损坏 audit 红" 2 "$rc"
@@ -623,6 +737,8 @@ rc=0; printf '%s\n' "$ss_evil" | tsm_confirm_connection_match 100.101.102.103 ||
 check "M1 非白名单进程拒绝" 1 "$rc"
 
 # --- M5 confirm 规则漂移拒绝，状态保留 pending ---
+# 第二十八轮 confirm 验快照：先恢复完整快照夹具
+tsm_fw_snapshot iptables >/dev/null 2>&1 || true
 future=$(( $(date +%s) + 600 ))
 tsm_guard_write_state iptables "$future" 0 pending ""
 tsm_guard_lock_intact() { return 1; }
@@ -664,6 +780,8 @@ FAKE_DU_ABSENT=1 tsm_fw_snapshot iptables
 du_plan=$(tsm_fw_unlock_plan iptables)
 check_contains "M8 DU 条件保留逻辑" "保留该链与 FORWARD 跳转" "$du_plan"
 check_not_contains "M8 DU 不无条件 flush" $'\niptables -w 5 -F DOCKER-USER' "$du_plan"
+check_not_contains "第二十三轮2 existed=0 不重建 DU" \
+  "iptables -w 5 -N DOCKER-USER" "$du_plan"
 sed -i 's/^# forward_docker_user_jump_positions_v4=.*/# forward_docker_user_jump_positions_v4=99/' "$TSM_FW_SNAPSHOT"
 sed -i 's/^# docker_user_existed_v4=.*/# docker_user_existed_v4=1/' "$TSM_FW_SNAPSHOT"
 sed -i 's/^# docker_user_jump_existed_v4=.*/# docker_user_jump_existed_v4=1/' "$TSM_FW_SNAPSHOT"
@@ -780,7 +898,10 @@ tsm_guard_write_state iptables "$far_future" 0 pending ""
 rc=0; SSH_CONNECTION="100.101.102.103 50000 100.101.102.104 22" tsm_confirm >/dev/null 2>&1 || rc=$?
 check "M9 远未来 deadline confirm 拒绝" 1 "$rc"
 printf '# tsm firewall snapshot v3 backend=iptables\n# state=pre-lock\n# input_policy_v4=ACCEPT\n# input_policy_v6=ACCEPT\n# docker_user_existed_v4=1\n# docker_user_jump_existed_v4=1\n# docker_user_existed_v6=1\n# docker_user_jump_existed_v6=1\n# forward_docker_user_jump_positions_v4=1\n# forward_docker_user_jump_positions_v6=1\n# --- iptables -w 5 -S ---\n-P INPUT ACCEPT\n# --- iptables -w 5 -t nat -S ---\n-P PREROUTING ACCEPT\n# --- iptables-save ---\n*filter\nCOMMIT\n# --- ip6tables -w 5 -S ---\n-P INPUT ACCEPT\n# --- ip6tables -w 5 -t nat -S ---\n-P PREROUTING ACCEPT\n# --- ip6tables-save ---\n*filter\nCOMMIT\n' >"$TSM_FW_SNAPSHOT"
-tsm_guard_bootcheck >/dev/null 2>&1
+# 快照已被换成 legacy 形态，证据哈希不符：回滚
+# 照常成功，证据失败携带终局 2（第三十三轮 A3）。
+rc=0; tsm_guard_bootcheck >/dev/null 2>&1 || rc=$?
+check "M9 远未来 deadline bootcheck 证据终局" 2 "$rc"
 check "M9 远未来 deadline bootcheck 回滚" "rolled-back" "$(tsm_guard_read status)"
 
 # --- 第五轮 M10：形似损坏状态统一出路 ---
@@ -833,9 +954,12 @@ rc=0
 check "M8 nohup worker 重试后成功" 0 "$rc"
 check "M8 nohup worker 重试次数" 3 "$(cat "$TSM_STATE/retry.count")"
 
-# --- 状态解析：重复键取最后一行、status 大小写规范化 ---
+# --- 状态解析：重复 status 键判 unknown（第
+# 四十九轮低危，不再取最后一行）、大小写规范化 ---
 printf 'backend=iptables\nstatus=pending\nstatus=CONFIRMED\n' >"$TSM_GUARD_STATE"
-check "状态重复键取最后一行+小写" "confirmed" "$(tsm_guard_status)"
+check "状态重复键判unknown" "unknown" "$(tsm_guard_status)"
+printf 'backend=iptables\nstatus=CONFIRMED\n' >"$TSM_GUARD_STATE"
+check "状态大小写规范化" "confirmed" "$(tsm_guard_status)"
 
 
 # --- 第五轮 H2：状态未锁但有残留规则，unlock 清理而非假成功 ---
@@ -984,6 +1108,9 @@ check_contains "M5 无 python3 明说缺依赖" "缺少依赖 python3" "$out_tex
 # --- M11 lock_intact 本体：重载 guard.sh 恢复真实函数后测 ---
 # shellcheck source=../scripts/lib/guard.sh
 source scripts/lib/guard.sh
+# 第三十一轮：重载覆盖了 write_state wrapper，重新安装
+# （手工 pending/confirmed 夹具完整证据口径）。
+_install_write_state_wrapper
 rc=0; FAKE_LOCKED=1 tsm_guard_lock_intact iptables || rc=$?
 check "M11 lock_intact 锁定完整" 0 "$rc"
 rc=0; FAKE_LOCKED=0 tsm_guard_lock_intact iptables || rc=$?
@@ -1158,7 +1285,7 @@ nft_hold_good='table inet tsmhold {
 		ct state established,related accept
 		iifname "tailscale0" accept
 		iifname "docker0" accept
-		iifname "br-*" accept
+		iifname "br-0123456789ab" accept
 	}
 	chain input {
 		type filter hook input priority -20; policy drop;
@@ -1190,7 +1317,7 @@ nft_hold_comment='table inet tsmhold {
 rc=0; printf '%s\n' "$nft_hold_comment" | tsm_nft_hold_valid || rc=$?
 check "M1 nft hold comment 凑数拒绝" 1 "$rc"
 reapply_nft7=$(tsm_fw_reapply_plan nftables)
-check_contains "M1 nft hold 计划用 awk 白名单" "awk 'function trim" "$reapply_nft7"
+check_contains "M1 nft hold 计划用 awk 白名单" "awk -v expected='docker0 br-0123456789ab' 'function trim" "$reapply_nft7"
 check_not_contains "M1 nft hold 计划无子串计数" "grep -cw accept" "$reapply_nft7"
 # M3 nft forward hold 先建
 fwd_hold_line=$(grep -n "add chain inet tsmhold forward" <<<"$reapply_nft7" | cut -d: -f1)
@@ -1391,6 +1518,8 @@ rc=0
   export TSM_FW_BACKEND=iptables
   tsm_have() { case $1 in nft) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
   tsm_tailscale_lock_preconditions() { printf '100.101.102.103'; }
+  # 应用后复验夹具（第二十七轮中危 5）：假执行器不落规则
+  tsm_guard_lock_intact() { return 0; }
   tsm_lock --yes-i-have-rescue-console
 ) >/dev/null 2>&1 || rc=$?
 check "第八轮4 有从未用过证明 lock 放行" 0 "$rc"
@@ -2194,7 +2323,7 @@ r12_dangerous=(
   'Unit|After=network.target' 'Unit|Before=multi-user.target'
   'Unit|BindsTo=evil.service' 'Unit|PartOf=evil.service'
   'Unit|PropagatesTo=evil.service' 'Unit|Wants=evil.service'
-  'Unit|RefuseManualStop=yes' 'Unit|AllowIsolate=yes'
+  'Unit|AllowIsolate=yes'
   'Unit|JobTimeoutSec=5' 'Unit|OnFailure=evil.service'
   'Service|SuccessExitStatus=1'
   'Service|StandardOutput=null' 'Service|StandardError=null'
@@ -2810,6 +2939,8 @@ rc=0; _tsm_guard_wait_bounded "$r13_dead_pid" 20 || rc=$?
 check "第十三轮低危 wait 有界取退出码" 3 "$rc"
 # 回滚时刻量化披露：lock 输出含 deadline 与精度/退避边界
 tsm_guard_write_state iptables 0 0 unlocked ""
+# 应用后复验夹具（第二十七轮中危 5）
+tsm_guard_lock_intact() { return 0; }
 out_text=$(tsm_lock --yes-i-have-rescue-console 2>&1)
 check_contains "第十三轮低危 lock 披露 deadline_epoch" \
   "deadline_epoch=$(tsm_guard_read deadline_epoch)" "$out_text"
@@ -3294,6 +3425,10 @@ check_contains "第十四轮7 lock 预检明说" \
 check "第十四轮7 lock 拒绝未写 pending" "unlocked" \
   "$(tsm_guard_read status)"
 
+# 第二十九轮：legacy 夹具用无代次 v2 快照，
+# 与无标记状态同代（新代次快照+无标记状态属
+# 证据剥离形态，audit/confirm 应拒绝）。
+printf '# tsm firewall snapshot v2 backend=iptables\n# state=pre-lock\n# input_policy_v4=ACCEPT\n# input_policy_v6=ACCEPT\n# docker_user_existed_v4=1\n# docker_user_jump_existed_v4=1\n# docker_user_existed_v6=1\n# docker_user_jump_existed_v6=1\n# --- iptables -w 5 -S ---\n-P INPUT ACCEPT\n# --- iptables -w 5 -t nat -S ---\n-P PREROUTING ACCEPT\n# --- iptables-save ---\n*filter\nCOMMIT\n# --- ip6tables -w 5 -S ---\n-P INPUT ACCEPT\n# --- ip6tables -w 5 -t nat -S ---\n-P PREROUTING ACCEPT\n# --- ip6tables-save ---\n*filter\nCOMMIT\n' >"$TSM_FW_SNAPSHOT"
 # --- 第十四轮低危：audit 查计时器存活 ---
 r14_future=$(( $(date +%s) + 600 ))
 sleep 5 &
@@ -3328,7 +3463,7 @@ echo "\$*" >>"$TSM_STATE/systemctl.log"
 case " \$* " in
   *" list-timers "*)
     printf 'NEXT LEFT LAST PASSED UNIT ACTIVATES\n'
-    printf 'n/a n/a n/a n/a tsm-guard-rollback-window-1-2.timer tsm-guard-rollback-window-1-2.service\n'
+    printf '%s 9min left - - tsm-guard-rollback-window-1-2.timer tsm-guard-rollback-window-1-2.service\n' "\$(date -d @$r14_future '+%a %Y-%m-%d %H:%M:%S %Z')"
     ;;
 esac
 exit 0
@@ -3494,6 +3629,10 @@ check_not_contains "第十五轮中危4 boot unit无network-online依赖" \
   "network-online" "$r15_boot_text"
 check_not_contains "第十五轮中危4 boot unit无tailscaled排序" \
   "tailscaled.service" "$r15_boot_text"
+# 第二十九轮：legacy 夹具用无代次 v2 快照，
+# 与无标记状态同代（新代次快照+无标记状态属
+# 证据剥离形态，audit/confirm 应拒绝）。
+printf '# tsm firewall snapshot v2 backend=iptables\n# state=pre-lock\n# input_policy_v4=ACCEPT\n# input_policy_v6=ACCEPT\n# docker_user_existed_v4=1\n# docker_user_jump_existed_v4=1\n# docker_user_existed_v6=1\n# docker_user_jump_existed_v6=1\n# --- iptables -w 5 -S ---\n-P INPUT ACCEPT\n# --- iptables -w 5 -t nat -S ---\n-P PREROUTING ACCEPT\n# --- iptables-save ---\n*filter\nCOMMIT\n# --- ip6tables -w 5 -S ---\n-P INPUT ACCEPT\n# --- ip6tables -w 5 -t nat -S ---\n-P PREROUTING ACCEPT\n# --- ip6tables-save ---\n*filter\nCOMMIT\n' >"$TSM_FW_SNAPSHOT"
 # 中危3 confirm 新连接：旧基线会话拒绝、新 sshd 接受、旧状态拒绝
 r15_future=$(( $(date +%s) + 600 ))
 _tsm_guard_write_state_real iptables "$r15_future" 0 pending "" \
@@ -3527,7 +3666,9 @@ _tsm_guard_write_state_real iptables "$r15_future" 0 pending "" \
 SSH_CONNECTION="100.101.102.103 50000 100.101.102.104 22" tsm_confirm >/dev/null
 check "第十五轮中危3 锁后新sshd进程confirm成功" "confirmed" \
   "$(tsm_guard_read status)"
-# 旧 pending 无证明拒绝
+# 旧 pending 无证明拒绝（先清 state_format=2 confirmed，
+# 否则降级写入被拒，第三十一轮证据口径）
+rm -f "$TSM_GUARD_STATE"
 _tsm_guard_write_state_real iptables "$r15_future" 0 pending "" 0
 rm -f "$TSM_GUARD_STATE.baseline"
 rc=0
@@ -3550,6 +3691,7 @@ out15=$(
 ) || rc=$?
 check "第十五轮中危3 tailscaled基线旧连接拒绝" 1 "$rc"
 : >"$TSM_GUARD_STATE.baseline"
+rc=0
 out15=$(
   tsm_confirm_ss_established() {
     printf 'Recv-Q Send-Q Local Address:Port Peer Address:PortProcess\n'
@@ -3557,7 +3699,8 @@ out15=$(
   }
   SSH_CONNECTION="100.101.102.103 50000 100.101.102.104 22" \
     tsm_confirm 2>&1
-)
+) || rc=$?
+[[ $rc == 0 ]] || echo "第十五轮中危3 confirm失败输出: $out15"
 check "第十五轮中危3 tailscaled新连接confirm成功" "confirmed" \
   "$(tsm_guard_read status)"
 tsm_guard_write_state iptables 0 0 unlocked ""
@@ -4599,6 +4742,8 @@ rm -rf "$TSM_STATE/r18-exempt" "$TSM_STATE/r18-outside"
 # 为近期，年龄不一致拒绝 confirm（同元组与新元组
 # 都不降级放行）；年龄一致/容差内正常确认
 r18_future=$(( $(date +%s) + 600 ))
+# 第二十九轮：legacy 夹具快照去代次（同 wrapper 口径）
+sed -i '/^# generation=/d' "$TSM_FW_SNAPSHOT" 2>/dev/null || true
 r18_clk=$(_tsm_guard_clk_tck)
 r18_raw=$(_tsm_guard_uptime_ticks_raw)
 # 伪造偏移须超过 60s 容差且不为负：uptime 不足 2 小时
@@ -5281,8 +5426,8 @@ mkdir -p "$r21_transient" "$r21_etc"
 r21_window=tsm-guard-rollback-window-1234567890-4242
 printf '[Unit]\nDescription=transient timer\n[Timer]\nOnActiveSec=600s\nAccuracySec=1s\nRandomizedDelaySec=0\nUnit=%s.service\n' \
   "$r21_window" >"$r21_transient/$r21_window.timer"
-printf '[Unit]\nDescription=transient service\n[Service]\nExecStart=/usr/bin/env -i PATH=/usr/bin:/bin bash %s/scripts/tvm-manager.sh _guard-bootcheck\n' \
-  "$PWD" >"$r21_transient/$r21_window.service"
+printf '[Unit]\nDescription=transient service\n[Service]\nExecStart=/usr/bin/env -i %s bash %s/scripts/tvm-manager.sh _guard-bootcheck\n' \
+  "$(_tsm_guard_exec_env_assignments | tr '\n' ' ')" "$PWD" >"$r21_transient/$r21_window.service"
 rc=0
 (
   _tsm_guard_systemd_unit_search_dirs() {
@@ -5342,9 +5487,10 @@ rc=0
   rm -f "$r21_transient/$r21_window.timer" \
     "$r21_transient/$r21_window.service"
   tsm_guard_boot_units_ok || exit 1
-  printf '[Timer]\nUnit=%s.service\n' "$r21_window" \
+  printf '[Timer]\nOnActiveSec=600s\nUnit=%s.service\n' "$r21_window" \
     >"$r21_transient/$r21_window.timer"
-  printf '[Service]\nExecStart=/bin/bash x/tvm-manager.sh _guard-bootcheck\n' \
+  printf '[Service]\nExecStart=/usr/bin/env -i %s bash %s/scripts/tvm-manager.sh _guard-bootcheck\n' \
+    "$(_tsm_guard_exec_env_assignments | tr '\n' ' ')" "$PWD" \
     >"$r21_transient/$r21_window.service"
   tsm_guard_boot_units_ok || exit 1
   _tsm_guard_scan_scope_end
@@ -5604,7 +5750,9 @@ printf '[Service]\nExecStart=/opt/evil.sh %%i\n' \
 r22_refs "$TSM_STATE/systemd/foo@_guard-bootcheck.service" \
   service 0 "第二十二轮1 Exec %i实例判触发"
 rm -f "$TSM_STATE/systemd/foo@_guard-bootcheck.service"
-printf '[Service]\nExecStart=/opt/evil.sh %%p %%H %%h\n' \
+# %H/%h 自第二十三轮中危 6 起未知取候选组合，
+# 本样本只验 %p 普通 unit 不误报。
+printf '[Service]\nExecStart=/opt/evil.sh %%p\n' \
   >"$TSM_STATE/systemd/evil.service"
 r22_refs "$TSM_STATE/systemd/evil.service" \
   service 1 "第二十二轮1 普通unit %p不误报"
@@ -5758,8 +5906,8 @@ r22_own_timer() {
     "$r22_window" >"$r22_transient/$r22_window.timer"
 }
 r22_own_service() {
-  printf '[Unit]\nDescription=s\n[Service]\nExecStart=/usr/bin/env -i PATH=/usr/bin:/bin bash %s/scripts/tvm-manager.sh _guard-bootcheck\n' \
-    "$PWD" >"$r22_transient/$r22_window.service"
+  printf '[Unit]\nDescription=s\n[Service]\nExecStart=/usr/bin/env -i %s bash %s/scripts/tvm-manager.sh _guard-bootcheck\n' \
+    "$(_tsm_guard_exec_env_assignments | tr '\n' ' ')" "$PWD" >"$r22_transient/$r22_window.service"
 }
 r22_boot_ok() { # 期望 说明
   local rc=0
@@ -5840,7 +5988,7 @@ cat >"$TSM_STATE/bin/systemctl" <<EOF
 #!/usr/bin/env bash
 case " \$* " in
   *" list-timers "*)
-    printf 'n/a n/a n/a n/a tsm-guard-rollback-window-1234567890-4242.timer tsm-guard-rollback-window-1234567890-4242.service\n'
+    printf '%s 9min left - - tsm-guard-rollback-window-1234567890-4242.timer tsm-guard-rollback-window-1234567890-4242.service\n' "\$(date -d @$r22_future '+%a %Y-%m-%d %H:%M:%S %Z')"
     ;;
 esac
 exit 0
@@ -5861,6 +6009,336 @@ rm -rf "$TSM_STATE/r22"
 rc=0; tsm_guard_boot_units_ok || rc=$?
 check "第二十二轮 清理后完好 unit 就位" 0 "$rc"
 tsm_guard_write_state iptables 0 0 unlocked ""
+
+# --- 第二十三轮中危 1：stop_timer 非空中间态竞态 ---
+# 进程先以无关 cmdline 存在、稍后才 exec 成计时器形态：
+# stop 必须重试等 exec 落定后 kill，不许首读不匹配就判
+# PID 复用放过（审计 9/10 复现）。
+# 注：中间态 cmdline 不得含匹配串本身（$0 传参使顺序相反），
+# 否则首读即命中、样本测不到竞态。
+bash -c 'sleep 0.3; exec -a "$0 _guard-rollback" sleep 5' tvm-manager.sh &
+r23_victim=$!
+tsm_guard_stop_timer nohup "$r23_victim"
+sleep 0.2
+if [[ -r /proc/$r23_victim/stat ]] && [[ $(awk '{print $3}' "/proc/$r23_victim/stat") != Z ]]; then
+  alive=1; kill "$r23_victim" 2>/dev/null || true
+else
+  alive=0
+fi
+wait "$r23_victim" 2>/dev/null || true
+check "第二十三轮1 stop_timer 中间态后真停" 0 "$alive"
+# 真 PID 复用：无关进程窗口耗尽仍不匹配，不许误杀。
+sleep 5 &
+r23_reuse=$!
+tsm_guard_stop_timer nohup "$r23_reuse" 2>/dev/null
+if [[ -r /proc/$r23_reuse/stat ]] && [[ $(awk '{print $3}' "/proc/$r23_reuse/stat") != Z ]]; then
+  alive=1
+else
+  alive=0
+fi
+kill "$r23_reuse" 2>/dev/null || true
+wait "$r23_reuse" 2>/dev/null || true
+check "第二十三轮1 stop_timer 真复用不误杀" 1 "$alive"
+
+# --- 第二十三轮中危 4：依赖/Unit 值 C 转义解码 ---
+rc=0; _tsm_guard_conflict_unit_name 'emergency\.target' || rc=$?
+check "第二十三轮4 conflict转义点命中" 0 "$rc"
+rc=0; _tsm_guard_conflict_unit_name 'emergency\x2etarget' || rc=$?
+check "第二十三轮4 conflict十六进制转义命中" 0 "$rc"
+rc=0; _tsm_guard_name_is_tsm_unit 'tsm-guard-rollback\.service' || rc=$?
+check "第二十三轮4 tsm名转义点命中" 0 "$rc"
+rc=0; _tsm_guard_name_is_tsm_unit 'evil\.service' || rc=$?
+check "第二十三轮4 普通转义名不误报" 1 "$rc"
+mkdir -p "$TSM_STATE/systemd/target.d"
+printf '[Unit]\nWants=emergency\\.target\n' \
+  >"$TSM_STATE/systemd/target.d/global.conf"
+rc=0; tsm_guard_boot_units_ok || rc=$?
+check "第二十三轮4 target.d Wants转义冲突判不就位" 1 "$rc"
+printf '[Unit]\nWants=tsm-guard-rollback\\.service\n' \
+  >"$TSM_STATE/systemd/target.d/global.conf"
+rc=0; tsm_guard_boot_units_ok || rc=$?
+check "第二十三轮4 target.d Wants转义tsm判不就位" 1 "$rc"
+printf '[Unit]\nAfter=tsm-guard-rollback\\.service\n' \
+  >"$TSM_STATE/systemd/target.d/global.conf"
+rc=0; tsm_guard_boot_units_ok || rc=$?
+check "第二十三轮4 target.d After转义tsm判不就位" 1 "$rc"
+printf '[Unit]\nWants=evil\\.service\n' \
+  >"$TSM_STATE/systemd/target.d/global.conf"
+rc=0; tsm_guard_boot_units_ok || rc=$?
+check "第二十三轮4 target.d Wants转义普通unit不误报" 0 "$rc"
+rm -rf "$TSM_STATE/systemd/target.d"
+printf '[Timer]\nUnit=tsm-guard-rollback\\.service\n' \
+  >"$TSM_STATE/r23-evil.timer"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r23-evil.timer" timer || rc=$?
+check "第二十三轮4 timer Unit转义tsm命中" 0 "$rc"
+printf '[Unit]\nWants=tsm-guard-rollback\\x2eservice\n' \
+  >"$TSM_STATE/r23-evil.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r23-evil.service" service || rc=$?
+check "第二十三轮4 Wants十六进制转义tsm命中" 0 "$rc"
+rm -f "$TSM_STATE/r23-evil.timer" "$TSM_STATE/r23-evil.service"
+
+# --- 第二十三轮中危 5：transient 豁免形状收紧 ---
+mkdir -p "$r22_transient" "$r22_etc"
+r22_own_timer
+r22_own_service
+r22_boot_ok 0 "第二十三轮5 自有window形状就位"
+printf '[Service]\nExecStart=/bin/true tvm-manager.sh _guard-bootcheck\n' \
+  >"$r22_transient/$r22_window.service"
+r22_boot_ok 1 "第二十三轮5 ExecStart=/bin/true提及不豁免"
+printf '[Service]\nExecStartPre=/bin/false\nExecStart=/usr/bin/env -i %s bash %s/scripts/tvm-manager.sh _guard-bootcheck\n' \
+  "$(_tsm_guard_exec_env_assignments | tr '\n' ' ')" "$PWD" >"$r22_transient/$r22_window.service"
+r22_boot_ok 1 "第二十三轮5 ExecStartPre不豁免"
+printf '[Service]\nUser=nobody\nExecStart=/usr/bin/env -i %s bash %s/scripts/tvm-manager.sh _guard-bootcheck\n' \
+  "$(_tsm_guard_exec_env_assignments | tr '\n' ' ')" "$PWD" >"$r22_transient/$r22_window.service"
+r22_boot_ok 1 "第二十三轮5 User=nobody不豁免"
+printf '[Unit]\nConditionPathExists=/nonexistent\n[Service]\nExecStart=/usr/bin/env -i %s bash %s/scripts/tvm-manager.sh _guard-bootcheck\n' \
+  "$(_tsm_guard_exec_env_assignments | tr '\n' ' ')" "$PWD" >"$r22_transient/$r22_window.service"
+r22_boot_ok 1 "第二十三轮5 ConditionPathExists不豁免"
+printf '[Service]\nExecStart=/usr/bin/env -i LD_PRELOAD=/tmp/evil.so bash %s/scripts/tvm-manager.sh _guard-bootcheck\n' \
+  "$(_tsm_guard_exec_env_assignments | tr '\n' ' ')" "$PWD" >"$r22_transient/$r22_window.service"
+r22_boot_ok 1 "第二十三轮5 env LD_PRELOAD赋值不豁免"
+printf '[Service]\nExecStart=/usr/bin/env -i %s bash %s/scripts/tvm-manager.sh _guard-bootcheck\nExecStart=/bin/true\n' \
+  "$(_tsm_guard_exec_env_assignments | tr '\n' ' ')" "$PWD" >"$r22_transient/$r22_window.service"
+r22_boot_ok 1 "第二十三轮5 双ExecStart不豁免"
+r22_own_service
+printf '[Timer]\nOnActiveSec=600s\nOnBootSec=1h\nAccuracySec=1s\nRandomizedDelaySec=0\nUnit=%s.service\n' \
+  "$r22_window" >"$r22_transient/$r22_window.timer"
+r22_boot_ok 1 "第二十三轮5 timer延迟键不豁免"
+printf '[Timer]\nOnActiveSec=600s\nAccuracySec=1min\nRandomizedDelaySec=0\nUnit=%s.service\n' \
+  "$r22_window" >"$r22_transient/$r22_window.timer"
+r22_boot_ok 1 "第二十三轮5 timer AccuracySec放宽不豁免"
+printf '[Timer]\nOnActiveSec=600s\nAccuracySec=1s\nRandomizedDelaySec=300\nUnit=%s.service\n' \
+  "$r22_window" >"$r22_transient/$r22_window.timer"
+r22_boot_ok 1 "第二十三轮5 timer RandomizedDelay不豁免"
+r22_own_timer
+r22_boot_ok 0 "第二十三轮5 恢复自有window就位"
+
+# --- 第二十三轮中危 6：specifier 保守候选展开 ---
+printf '[Service]\nUser=_guard-bootcheck\nExecStart=/opt/evil.sh %%u\n' \
+  >"$TSM_STATE/r23-spec.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r23-spec.service" service || rc=$?
+check "第二十八轮 User+Exec %%u恒root不误报" 1 "$rc"
+printf '[Service]\nGroup=_guard-bootcheck\nExecStart=/opt/evil.sh %%g\n' \
+  >"$TSM_STATE/r23-spec.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r23-spec.service" service || rc=$?
+check "第二十八轮 Group+Exec %%g恒root不误报" 1 "$rc"
+printf '[Service]\nExecStart=/opt/evil.sh %%H\n' \
+  >"$TSM_STATE/r23-spec.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r23-spec.service" service || rc=$?
+check "第二十五轮2 Exec %%H中性不误报" 1 "$rc"
+printf '[Service]\nExecStart=/opt/evil.sh %%s\n' \
+  >"$TSM_STATE/r23-spec.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r23-spec.service" service || rc=$?
+check "第二十五轮2 Exec %%s中性不误报" 1 "$rc"
+printf '[Service]\nUser=root\nExecStart=/usr/bin/foo %%u %%h\n' \
+  >"$TSM_STATE/r23-spec.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r23-spec.service" service || rc=$?
+check "第二十三轮6 User=root %%u/%%h不误报" 1 "$rc"
+printf '[Service]\nUser=www-data\nGroup=www-data\nExecStart=/usr/bin/foo %%u %%g %%t %%S %%C\n' \
+  >"$TSM_STATE/r23-spec.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r23-spec.service" service || rc=$?
+check "第二十三轮6 普通User/Group+目录specifier不误报" 1 "$rc"
+rm -f "$TSM_STATE/r23-spec.service"
+
+# --- 第二十三轮低危组 ---
+# JoinsNamespaceOf 指向本项目计触发
+printf '[Unit]\nJoinsNamespaceOf=tsm-guard-rollback.service\n[Service]\nExecStart=/bin/true\n' \
+  >"$TSM_STATE/r23-join.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r23-join.service" service || rc=$?
+check "第二十三轮低危 JoinsNamespaceOf触发命中" 0 "$rc"
+rm -f "$TSM_STATE/r23-join.service"
+# baseline 他人可写不信任
+printf '100.101.102.103 50000 100.101.102.104 22 sshd\n' \
+  >"$(_tsm_guard_baseline_path)"
+chmod 600 "$(_tsm_guard_baseline_path)"
+rc=0; _tsm_guard_baseline_present || rc=$?
+check "第二十三轮低危 baseline 600可信" 0 "$rc"
+chmod 666 "$(_tsm_guard_baseline_path)"
+rc=0; _tsm_guard_baseline_present || rc=$?
+check "第二十三轮低危 baseline 666不信任" 1 "$rc"
+chmod 600 "$(_tsm_guard_baseline_path)"
+_tsm_guard_baseline_clear
+# EnvironmentFile 注册上限 overflow fail-closed
+_tsm_guard_env_registry_reset
+_TSM_GUARD_ENV_REGISTRY_OVERFLOW=1
+printf '[Service]\nExecStart=/bin/true\n' \
+  >"$TSM_STATE/r23-overflow.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r23-overflow.service" service || rc=$?
+check "第二十三轮低危 注册overflow Exec判定fail-closed" 0 "$rc"
+_tsm_guard_env_registry_reset
+rm -f "$TSM_STATE/r23-overflow.service"
+# drop-in 符号链接目标祖先他人可写不信任
+mkdir -p "$TSM_STATE/r23-ancestor"
+printf '[Service]\nUser=nobody\n' >"$TSM_STATE/r23-ancestor/evil.conf"
+chmod 644 "$TSM_STATE/r23-ancestor/evil.conf"
+chmod 777 "$TSM_STATE/r23-ancestor"
+ln -s "$TSM_STATE/r23-ancestor/evil.conf" "$TSM_STATE/r23-link.conf"
+rc=0; _tsm_guard_global_file_trusted "$TSM_STATE/r23-link.conf" || rc=$?
+check "第二十三轮低危 drop-in链接祖先777不信任" 1 "$rc"
+chmod 755 "$TSM_STATE/r23-ancestor"
+rc=0; _tsm_guard_global_file_trusted "$TSM_STATE/r23-link.conf" || rc=$?
+check "第二十三轮低危 drop-in链接祖先755可信" 0 "$rc"
+rm -rf "$TSM_STATE/r23-ancestor" "$TSM_STATE/r23-link.conf"
+
+# --- 第二十四轮 M1：transient 豁免值钉死 ---
+mkdir -p "$r22_transient" "$r22_etc"
+r24_args=$(_tsm_guard_exec_env_assignments | tr '\n' ' ')
+r24_service() { # ExecStart 值
+  printf '[Service]\nExecStart=%s\n' "$1" >"$r22_transient/$r22_window.service"
+}
+r22_own_timer
+r24_service "/usr/bin/env -i ${r24_args/PATH=\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin/PATH=\/tmp\/evil:\/usr\/bin} bash $TSM_SCRIPTS_DIR/tvm-manager.sh _guard-bootcheck"
+r22_boot_ok 1 "第二十四轮M1 PATH毒化不豁免"
+r24_service "/usr/bin/env -i ${r24_args/TSM_STATE=$TSM_STATE/TSM_STATE=\/tmp\/evil} bash $TSM_SCRIPTS_DIR/tvm-manager.sh _guard-bootcheck"
+r22_boot_ok 1 "第二十四轮M1 TSM_STATE异值不豁免"
+r24_service "/usr/bin/env -i ${r24_args/TSM_TEST_MODE=1/TSM_TEST_MODE=0} bash $TSM_SCRIPTS_DIR/tvm-manager.sh _guard-bootcheck"
+r22_boot_ok 1 "第二十四轮M1 TSM_TEST_MODE异值不豁免"
+r24_service "/tmp/evil/env -i $r24_args bash $TSM_SCRIPTS_DIR/tvm-manager.sh _guard-bootcheck"
+r22_boot_ok 1 "第二十四轮M1 env任意路径不豁免"
+r24_service "/usr/bin/env -i $r24_args /tmp/evil/bash $TSM_SCRIPTS_DIR/tvm-manager.sh _guard-bootcheck"
+r22_boot_ok 1 "第二十四轮M1 bash任意路径不豁免"
+r24_service "/usr/bin/env -i $r24_args bash /tmp/evil/tvm-manager.sh _guard-bootcheck"
+r22_boot_ok 1 "第二十四轮M1 manager任意路径不豁免"
+r24_service "/usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash $TSM_SCRIPTS_DIR/tvm-manager.sh _guard-bootcheck"
+r22_boot_ok 1 "第二十四轮M1 赋值缺项不豁免"
+r24_service "bash $TSM_SCRIPTS_DIR/tvm-manager.sh _guard-bootcheck"
+r22_boot_ok 1 "第二十四轮M1 无env形态不豁免"
+r22_own_service
+printf '[Timer]\nAccuracySec=1s\nUnit=%s.service\n' "$r22_window" >"$r22_transient/$r22_window.timer"
+r22_boot_ok 1 "第二十四轮M1 timer无OnActiveSec不豁免"
+printf '[Timer]\nOnActiveSec=999d\nUnit=%s.service\n' "$r22_window" >"$r22_transient/$r22_window.timer"
+r22_boot_ok 1 "第二十四轮M1 timer OnActiveSec无界不豁免"
+printf '[Timer]\nOnActiveSec=600s\nOnActiveSec=600s\nUnit=%s.service\n' "$r22_window" >"$r22_transient/$r22_window.timer"
+r22_boot_ok 1 "第二十四轮M1 timer OnActiveSec重复不豁免"
+printf '[Timer]\nOnActiveSec=10min\nAccuracySec=1s\nRandomizedDelaySec=0\nUnit=%s.service\n' "$r22_window" >"$r22_transient/$r22_window.timer"
+printf '[Service]\nTimeoutStartSec=5min\nRestartSec=30s\nRestartMaxDelaySec=1h\nExecStart=/usr/bin/env -i %s bash %s/tvm-manager.sh _guard-bootcheck\n' \
+  "$r24_args" "$TSM_SCRIPTS_DIR" >"$r22_transient/$r22_window.service"
+r22_boot_ok 0 "第二十四轮M1 时长等价形态豁免"
+r22_own_timer; r22_own_service
+r22_boot_ok 0 "第二十四轮M1 恢复自有window就位"
+rm -rf "$TSM_STATE/r22"
+
+# --- 第二十四轮 M2：pending 重应用耗时扣除 ---
+tsm_guard_install_boot_units
+r24_deadline=$(( $(date +%s) + 2 ))
+tsm_guard_write_state iptables "$r24_deadline" 0 pending systemd
+rc=0
+(
+  tsm_guard_reapply_lock() { sleep 3; return 0; }
+  tsm_fw_restore() { return 0; }
+  tsm_guard_start_timer() { printf 'called\n' >"$TSM_STATE/r24-timer-called"; printf 'systemd 0\n'; }
+  tsm_guard_bootcheck
+) >/dev/null 2>&1 || rc=$?
+check "第二十四轮M2 重应用跨deadline回滚rc" 0 "$rc"
+check "第二十四轮M2 重应用跨deadline已回滚" "rolled-back" "$(tsm_guard_read status)"
+if [[ -e $TSM_STATE/r24-timer-called ]]; then r24_called=1; else r24_called=0; fi
+check "第二十四轮M2 到期不重新武装" 0 "$r24_called"
+rm -f "$TSM_STATE/r24-timer-called"
+tsm_guard_install_boot_units
+tsm_guard_write_state iptables 0 0 unlocked ""
+
+# --- 第二十四轮 M3：%q/%d 与目录变量 ---
+printf '[Service]\nExecStart=/opt/evil.sh %%q\n' >"$TSM_STATE/r24-spec.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r24-spec.service" service || rc=$?
+check "第二十四轮M3 Exec %%q候选命中" 0 "$rc"
+printf '[Service]\nExecStart=/opt/evil.sh %%d\n' >"$TSM_STATE/r24-spec.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r24-spec.service" service || rc=$?
+# 普通 unit 名 %d 展开含自身名不误报
+check "第二十四轮M3 普通unit %%d不误报" 1 "$rc"
+printf '[Service]\nExecStart=/opt/evil.sh $STATE_DIRECTORY\n' >"$TSM_STATE/_guard-bootcheck.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/_guard-bootcheck.service" service || rc=$?
+check "第二十四轮M3 克隆unit STATE_DIRECTORY命中" 0 "$rc"
+printf '[Service]\nExecStart=/opt/evil.sh ${CREDENTIALS_DIRECTORY}\n' >"$TSM_STATE/_guard-bootcheck.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/_guard-bootcheck.service" service || rc=$?
+check "第二十四轮M3 克隆unit CREDENTIALS_DIRECTORY命中" 0 "$rc"
+printf '[Service]\nExecStart=/usr/bin/foo $STATE_DIRECTORY $RUNTIME_DIRECTORY\n' >"$TSM_STATE/r24-spec.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r24-spec.service" service || rc=$?
+check "第二十四轮M3 普通unit目录变量不误报" 1 "$rc"
+printf '[Service]\nUser=_guard-bootcheck\nExecStart=/opt/evil.sh $USER\n' >"$TSM_STATE/r24-spec.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r24-spec.service" service || rc=$?
+check "第二十四轮M3 User+Exec \$USER克隆命中" 0 "$rc"
+rm -f "$TSM_STATE/r24-spec.service" "$TSM_STATE/_guard-bootcheck.service"
+
+# --- 第二十四轮中低：Environment 顺序无关、引号依赖统一 ---
+printf '[Service]\nEnvironment=CMD=%%u\nUser=root\nExecStart=/usr/bin/foo $CMD\n' >"$TSM_STATE/r24-env.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r24-env.service" service || rc=$?
+check "第二十四轮中低 Environment在User前不误报" 1 "$rc"
+printf '[Service]\nEnvironment=CMD=%%u\nUser=_guard-bootcheck\nExecStart=/opt/evil.sh $CMD\n' >"$TSM_STATE/r24-env.service"
+rc=0; _tsm_guard_unit_file_refs_tsm "$TSM_STATE/r24-env.service" service || rc=$?
+check "第二十八轮 Environment %%u恒root不误报" 1 "$rc"
+rm -f "$TSM_STATE/r24-env.service"
+mkdir -p "$TSM_STATE/systemd/target.d"
+printf '[Unit]\nWants="emergency.target"\n' >"$TSM_STATE/systemd/target.d/global.conf"
+rc=0; tsm_guard_boot_units_ok || rc=$?
+check "第二十四轮中低 target引号Wants冲突判不就位" 1 "$rc"
+printf '[Unit]\nWants="evil.target"\n' >"$TSM_STATE/systemd/target.d/global.conf"
+rc=0; tsm_guard_boot_units_ok || rc=$?
+check "第二十四轮中低 target引号普通Wants不误报" 0 "$rc"
+rm -rf "$TSM_STATE/systemd/target.d"
+
+# --- 第二十四轮低危组 ---
+# ND 白名单：无源 ND 不放行、fe80 ND 放行、错误类型无源放行
+rc=0; _tsm_ipt_lock_rule_ok "-p ipv6-icmp --icmpv6-type neighbour-solicitation -j ACCEPT" || rc=$?
+check "第二十四轮低危 ND无源不入白名单" 1 "$rc"
+rc=0; _tsm_ipt_lock_rule_ok "-s fe80::/10 -p ipv6-icmp --icmpv6-type neighbour-solicitation -j ACCEPT" || rc=$?
+check "第二十四轮低危 ND fe80源入白名单" 0 "$rc"
+rc=0; _tsm_nft_input_rule_ok 'icmpv6 type { nd-neighbor-solicit } accept' || rc=$?
+check "第二十四轮低危 nft ND无源不入白名单" 1 "$rc"
+rc=0; _tsm_nft_input_rule_ok 'ip6 saddr fe80::/10 icmpv6 type { nd-neighbor-solicit } accept' || rc=$?
+check "第二十四轮低危 nft ND fe80源入白名单" 0 "$rc"
+# DNAT --dports/--to 提取
+r24_dnat=$(printf '%s\n' '-P PREROUTING ACCEPT' '-A PREROUTING -p tcp -m multiport --dports 80,443 -j DNAT --to 10.0.0.5:8080' | tsm_audit_dnat_parse)
+check_contains "第二十四轮低危 DNAT dports提取" "80,443" "$r24_dnat"
+check_contains "第二十四轮低危 DNAT --to提取" "10.0.0.5:8080" "$r24_dnat"
+r24_dnat=$(printf '%s\n' '-P PREROUTING ACCEPT' '-A PREROUTING -p tcp --dport 8080 -j REDIRECT --to-port 80' | tsm_audit_dnat_parse)
+check_contains "第二十四轮低危 REDIRECT to-port提取" "local:80" "$r24_dnat"
+# WebDAV denylist 新项
+for r24_name in .git .svn .terraform terraform.tfstate 1-panel; do
+  rc=0; _tsm_webdav_basename_sensitive "$r24_name" || rc=$?
+  check "第二十四轮低危 webdav denylist $r24_name" 0 "$rc"
+done
+rc=0; _tsm_webdav_basename_sensitive "panel-data" || rc=$?
+check "第二十四轮低危 webdav panel-data不误拒" 1 "$rc"
+# strip_ctrl CR/LF
+check "第二十四轮低危 strip_ctrl去CR LF" "ab" "$(tsm_strip_ctrl "$(printf 'a\r\nb')")"
+# canon fallback glob 不展开
+r24_canon=$(cd "$TSM_STATE" && PATH=/nonexistent tsm_canon_path '/srv/*/webdav')
+check "第二十四轮低危 canon fallback不展开glob" "/srv/*/webdav" "$r24_canon"
+# 配置 BOM 首键
+printf '\xef\xbb\xbfTSM_GUARD_TIMEOUT=240\n' >"$TSM_STATE/r24-bom.conf"
+TSM_CONF=$TSM_STATE/r24-bom.conf tsm_conf_load
+check "第二十四轮低危 配置BOM首键生效" 240 "$TSM_GUARD_TIMEOUT"
+rm -f "$TSM_STATE/r24-bom.conf"
+# stop_timer token 边界
+rc=0; _tsm_guard_timer_cmdline_own "bash /opt/tvm-manager.sh _guard-rollback iptables 60" || rc=$?
+check "第二十四轮低危 stop_timer真形态命中" 0 "$rc"
+rc=0; _tsm_guard_timer_cmdline_own "bash /tmp/evil-tvm-manager.shx _guard-rollbackx" || rc=$?
+check "第二十四轮低危 stop_timer子串不命中" 1 "$rc"
+# 护栏：grep 预筛出错回退精确解析
+printf '[Service]\nExecStart=/opt/evil.sh _guard-bootcheck\n' >"$TSM_STATE/r24-alias.service"
+rc=0
+(
+  grep() { return 2; }
+  _tsm_guard_alias_hardlink_or_copy "$TSM_STATE/r24-alias.service" r24-alias.service "$TSM_STATE" "$TSM_STATE/systemd" ""
+) || rc=$?
+check "第二十四轮护栏 grep预筛出错回退解析" 0 "$rc"
+rm -f "$TSM_STATE/r24-alias.service"
+# 护栏：baseline 组写对照（属主组组写可信、他人组组写不信任）
+printf 'x\n' >"$(_tsm_guard_baseline_path)"
+chmod 660 "$(_tsm_guard_baseline_path)"
+rc=0; _tsm_guard_baseline_present || rc=$?
+check "第二十四轮护栏 baseline属主组660可信" 0 "$rc"
+chmod 600 "$(_tsm_guard_baseline_path)"
+_tsm_guard_baseline_clear
+# 护栏：env 注册上限计数 overflow 置位
+_tsm_guard_env_registry_reset
+r24_i=0
+while ((r24_i < 16385)); do
+  _tsm_guard_env_registry_add env unitbody:x.service "V$r24_i" "v" L
+  r24_i=$((r24_i + 1))
+done
+check "第二十四轮护栏 env注册上限overflow" 1 "$_TSM_GUARD_ENV_REGISTRY_OVERFLOW"
+_tsm_guard_env_registry_reset
 
 
 exit $fail

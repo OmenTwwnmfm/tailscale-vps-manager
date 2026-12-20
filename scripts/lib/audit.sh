@@ -211,11 +211,116 @@ tsm_audit_parse() {
   done
 }
 
-tsm_audit_collect() {
+# tailscale0 实际地址集（第二十五轮中危 5）：100.64/10
+# 是 CGNAT 共享段，地址落在该段不证明归属 tailnet——
+# 上游 NAT/其他接口同样可持有。监听审计只认 tailscale0
+# 接口上实际配置的地址为 tailnet，其余降级 public。
+# 测试模式可用 TSM_TAILSCALE0_ADDRS 注入夹具。
+# tailscaled 自报地址集（状态门控，第二十六轮中危
+# 7）：Stopped/NeedsLogin/离线时 Self.TailscaleIPs
+# 仍保留旧地址，须 Running 且 online 不为 0 才算
+# 归属证据；不满足输出空。
+_tsm_tailscale_facts_addrs() {
+  declare -F tsm_tailscale_facts >/dev/null 2>&1 ||
+    return 0
+  local facts ip state online
+  facts=$(tsm_tailscale_facts 2>/dev/null || true)
+  state=$(tsm_fact_get backend_state <<<"$facts" 2>/dev/null || true)
+  online=$(tsm_fact_get online <<<"$facts" 2>/dev/null || true)
+  [[ $state == Running && $online != 0 ]] || return 0
+  ip=$(tsm_fact_get tailnet_ips <<<"$facts" 2>/dev/null || true)
+  if [[ -n $ip ]]; then
+    printf '%s\n' "${ip//,/$'\n'}"
+  else
+    ip=$(tsm_fact_get tailnet_ip <<<"$facts" 2>/dev/null || true)
+    [[ -n $ip ]] && printf '%s\n' "$ip"
+  fi
+  return 0
+}
+
+tsm_tailscale0_addrs() {
+  if tsm_test_mode && [[ -n ${TSM_TAILSCALE0_ADDRS:-} ]]; then
+    printf '%s\n' $TSM_TAILSCALE0_ADDRS
+    return 0
+  fi
+  # 双来源交叉（第二十七轮中危 8）：ip addr（接口
+  # 实际地址）与 tailscaled 状态（自报地址）两来源
+  # 都取到时取交集——任一来源独有的地址不算 tailnet
+  # 归属（接口上残留旧地址/daemon 自报未落接口都
+  # 不证明可达）；交集为空或一来源有地址而另一
+  # 来源明确为空/未 Running 时 fail-closed 返回空集
+  # 并明说不一致，监听降级 public、lock 前置拒绝。
+  # ip 工具缺失时单来源降级用 facts 并明说。
+  local iface_addrs="" facts_addrs="" ip_rc=0
+  if tsm_have ip; then
+    local out=""
+    out=$(tsm_timeout 10 ip -o addr show dev tailscale0 \
+      2>/dev/null) || ip_rc=$?
+    if [[ -n $out ]]; then
+      iface_addrs=$(printf '%s\n' "$out" |
+        awk '{for(i=1;i<=NF;i++) if($i=="inet"||$i=="inet6"){split($(i+1),a,"/"); print a[1]}}')
+    fi
+    facts_addrs=$(_tsm_tailscale_facts_addrs)
+    if [[ -n $iface_addrs && -n $facts_addrs ]]; then
+      local addr common=""
+      while IFS= read -r addr; do
+        [[ -n $addr ]] || continue
+        case $'\n'"$facts_addrs"$'\n' in
+          *$'\n'"$addr"$'\n'*) common+="$addr"$'\n' ;;
+        esac
+      done <<<"$iface_addrs"
+      if [[ -z $common ]]; then
+        printf '注意：tailscale0 接口地址与 tailscaled 自报地址不一致（接口=%s，自报=%s），不按 tailnet 计（fail-closed）。\n' \
+          "$(printf '%s' "$iface_addrs" | tr '\n' ' ')" \
+          "$(printf '%s' "$facts_addrs" | tr '\n' ' ')" >&2
+        return 0
+      fi
+      if [[ $(printf '%s' "$common" | grep -c .) != \
+            $(printf '%s' "$iface_addrs" | grep -c .) ]] ||
+         [[ $(printf '%s' "$common" | grep -c .) != \
+            $(printf '%s' "$facts_addrs" | grep -c .) ]]; then
+        printf '注意：tailscale0 接口地址与 tailscaled 自报地址部分不一致，只认交集（%s）。\n' \
+          "$(printf '%s' "$common" | tr '\n' ' ')" >&2
+      fi
+      printf '%s' "$common"
+      return 0
+    fi
+    if [[ -n $iface_addrs ]]; then
+      printf '注意：tailscale0 接口有地址但 tailscaled 未 Running/无自报地址，双来源不一致，不按 tailnet 计（fail-closed）。\n' >&2
+      return 0
+    fi
+    if [[ -n $facts_addrs ]]; then
+      if ((ip_rc == 0)); then
+        # 接口存在但无地址、daemon 自报有地址：不一致
+        printf '注意：tailscaled 自报 tailnet 地址但 tailscale0 接口无地址，双来源不一致，不按 tailnet 计（fail-closed）。\n' >&2
+        return 0
+      fi
+      # ip 查询失败（接口不存在等）：单来源降级
+      printf '注意：ip 查询 tailscale0 失败，tailnet 地址仅按 tailscaled 自报判定（单来源降级）。\n' >&2
+      printf '%s\n' "$facts_addrs"
+      return 0
+    fi
+    return 0
+  fi
+  facts_addrs=$(_tsm_tailscale_facts_addrs)
+  if [[ -n $facts_addrs ]]; then
+    printf '注意：ip 工具缺失，tailnet 地址仅按 tailscaled 自报判定（单来源降级）。\n' >&2
+    printf '%s\n' "$facts_addrs"
+  fi
+  return 0
+}
+
+_tsm_audit_collect_impl() {
   if ! tsm_have ss; then
     printf '错误：未找到 ss 命令（iproute2），无法审计监听端口。\n' >&2
     return 1
   fi
+  # 单来源标志与结果走全局（第二十九轮中危 3）：
+  # 此前调用方命令替换捕获输出，子 shell 里的标志
+  # 丢失，降级提示/退出码是死代码。impl 直调写
+  # 全局，wrapper 打印兼容命令替换调用方。
+  _TSM_TAILNET_SINGLE_SOURCE=0
+  _TSM_AUDIT_COLLECT_DATA=""
   local raw parsed data_rows parsed_rows
   raw=$(tsm_timeout 10 ss -tulnp 2>/dev/null) || {
     printf '错误：ss -tulnp 执行失败，监听审计无法判定（可能需要 root）。\n' >&2
@@ -239,7 +344,53 @@ tsm_audit_collect() {
       "$data_rows" "$parsed_rows" >&2
     return 1
   fi
-  [[ -n $parsed ]] && printf '%s\n' "$parsed"
+  if [[ -n $parsed ]]; then
+    # tailnet 归属复核：解析层按网段分类，采集层按
+    # tailscale0 实际地址降级非归属监听（fail-closed：
+    # 地址集取不到时 tailnet 行一律降 public 并明说）。
+    local ts_addrs="" _proto _addr _port _class _proc
+    # 单来源降级明说（第二十八轮中危）：此前 stderr
+    # 被吞，ip 缺失/查询失败时只按 tailscaled 自报
+    # 判 tailnet 而报告全绿。捕获警告、原样转出，
+    # 并置全局供监听报告降级退出码。
+    local _ts_err=""
+    _ts_err=$(mktemp 2>/dev/null) || _ts_err=""
+    if [[ -n $_ts_err ]]; then
+      ts_addrs=$(tsm_tailscale0_addrs 2>"$_ts_err" || true)
+      if [[ -s $_ts_err ]]; then
+        cat "$_ts_err" >&2
+        grep -q '单来源降级' "$_ts_err" &&
+          _TSM_TAILNET_SINGLE_SOURCE=1
+      fi
+      rm -f "$_ts_err"
+    else
+      # 临时文件建不出无法捕获警告：保守按单来源
+      # 降级计，不静默全绿。
+      _TSM_TAILNET_SINGLE_SOURCE=1
+      ts_addrs=$(tsm_tailscale0_addrs || true)
+    fi
+    while IFS=$'\t' read -r _proto _addr _port _class _proc; do
+      if [[ $_class == tailnet ]]; then
+        case $'\n'"$ts_addrs"$'\n' in
+          *$'\n'"$_addr"$'\n'*) ;;
+          *)
+            printf '注意：监听 %s:%s 落在 100.64/10 但不在 tailscale0 地址集内，不按 tailnet 计。\n' \
+              "$_addr" "$_port" >&2
+            _class=public ;;
+        esac
+      fi
+      _TSM_AUDIT_COLLECT_DATA+="$(printf '%s\t%s\t%s\t%s\t%s' \
+        "$_proto" "$_addr" "$_port" "$_class" "$_proc")"$'\n'
+    done <<<"$parsed"
+    _TSM_AUDIT_COLLECT_DATA=${_TSM_AUDIT_COLLECT_DATA%$'\n'}
+  fi
+  return 0
+}
+
+tsm_audit_collect() {
+  _tsm_audit_collect_impl || return $?
+  [[ -n ${_TSM_AUDIT_COLLECT_DATA:-} ]] &&
+    printf '%s\n' "$_TSM_AUDIT_COLLECT_DATA"
   return 0
 }
 
@@ -263,10 +414,11 @@ tsm_audit_listen_report() {
   if [[ -n ${1:-} ]]; then
     data=$(cat "$1") || return 1
   else
-    data=$(tsm_audit_collect) || {
+    if ! _tsm_audit_collect_impl; then
       printf '== 公网监听审计 ==\n[无法判定] 监听采集失败，不能证明零暴露。\n'
       return 1
-    }
+    fi
+    data=$_TSM_AUDIT_COLLECT_DATA
   fi
   printf '== 公网监听审计 ==\n'
   if [[ -z $data ]]; then
@@ -301,6 +453,10 @@ tsm_audit_listen_report() {
         printf '[正常] %s %s:%s 进程=%s —— %s\n' "$proto" "$addr" "$port" "$process" "$(tsm_class_label "$class")" ;;
     esac
   done <<<"$data"
+  if [[ -z ${1:-} && ${_TSM_TAILNET_SINGLE_SOURCE:-0} == 1 ]]; then
+    printf '[注意] tailnet 地址为单来源降级判定（ip 工具缺失或接口查询失败，仅按 tailscaled 自报），tailnet 归属未经双来源交叉确认。\n'
+    ((private < 1)) && private=1
+  fi
   printf '共 %d 个监听：公网暴露 %d，内网/注意 %d，其余仅本机/tailnet/网桥。\n' "$total" "$exposed" "$private"
   if ((exposed > 0)); then
     printf '结论：存在公网暴露监听。\n'
@@ -522,7 +678,7 @@ _tsm_ipt_save_collect() {
 # chain（jump { … }）内层语句两侧同进指纹。
 _tsm_nft_summary_py() { # text|json，stdin 输入，TSV 输出
   tsm_have python3 || { printf 'python3 缺失，无法解析 nft 摘要'; return 1; }
-  python3 -c '
+  tsm_python3 -c '
 import ipaddress, json, re, sys
 mode = sys.argv[1]
 ICMP6_NAMES = {1:"destination-unreachable",2:"packet-too-big",3:"time-exceeded",
@@ -3741,6 +3897,84 @@ _tsm_ipt_empty_chain_exempt() {
   ((declared == 1 && rules == 0 && other_ref == 1 && key_jump == 0 && goto_ref == 0 && suspect == 0))
 }
 
+# tailnet 白名单集判定（第四十一轮）：生效集为空须
+# 全端口形态；非空须逐端口集与生效集精确相等且无
+# 全端口行混合（混合即白名单失效）；SSH 口径以
+# 状态集/实际端口为准（第四十五轮追加4），配置
+# 端口变更不砖旧集，缺实际 SSH 单独明说。
+# $1=链标签 $2=全端口行数 $3=实际端口集
+_tsm_tailnet_set_check() {
+  local label=$1 full=$2 actual=$3 expected p bad=0
+  # 生效集读路径校验失败判 BAD（第四十五轮追加1）：
+  # 伪造集不与规则互证自证干净。
+  if ! expected=$(tsm_tailnet_ports_effective 2>&1); then
+    # effective 失败原因带入 BAD 行（第四十六轮
+    # 低危），不只报笼统畸形吞掉具体 token。
+    printf 'BAD\t%s 生效白名单集畸形（%s），规则与生效集无法核对，运行 tvm repair 或 unlock 后重新 lock。\n' \
+      "$label" "$(tsm_strip_ctrl "$expected")"
+    return 1
+  fi
+  actual=$(tsm_tailnet_ports_normalize "$actual")
+  if [[ -z $expected ]]; then
+    if [[ -n $actual ]]; then
+      printf 'BAD\t%s 含 tailnet 端口白名单规则（%s）但生效白名单为空（旧形态），规则与配置/状态不一致，运行 tvm repair 或 unlock 后重新 lock。\n' \
+        "$label" "$actual"
+      return 1
+    fi
+    return 0
+  fi
+  if ((full > 0)); then
+    printf 'BAD\t%s 同时含 tailnet 全端口放行与端口白名单规则，白名单失效（混合形态），锁定不完整。\n' \
+      "$label"
+    bad=1
+  fi
+  # 配置 SSH 在生效集内却不在规则里：缺 SSH 明说。
+  # 配置 SSH 不在生效集（旧状态集）不单独判 BAD，
+  # 以精确集比对+实际 SSH 端口为准。
+  case " $expected " in
+    *" ${TSM_SSH_PORT:-22} "*)
+      case " $actual " in
+        *" ${TSM_SSH_PORT:-22} "*) ;;
+        *)
+          printf 'BAD\t%s tailnet 白名单缺 SSH 端口 %s，管理通道会被锁死。\n' \
+            "$label" "${TSM_SSH_PORT:-22}"
+          bad=1 ;;
+      esac ;;
+  esac
+  if declare -F tsm_setup_sshd_actual_ports >/dev/null 2>&1 &&
+     ! tsm_setup_sshd_socket_unverified; then
+    local actual_ssh
+    actual_ssh=$(tsm_setup_sshd_actual_ports 2>/dev/null) ||
+      actual_ssh=""
+    for p in $actual_ssh; do
+      case " $actual " in
+        *" $p "*) ;;
+        *)
+          printf 'BAD\t%s tailnet 白名单缺 sshd 实际 SSH 端口 %s，管理通道会被锁死。\n' \
+            "$label" "$p"
+          bad=1 ;;
+      esac
+    done
+  fi
+  # 精确集比对（顺序无关）
+  local -A want=() got=()
+  for p in $expected; do want[$p]=1; done
+  for p in $actual; do got[$p]=1; done
+  for p in "${!want[@]}"; do
+    [[ -n ${got[$p]+x} ]] || {
+      printf 'BAD\t%s tailnet 白名单缺端口 %s（生效集 %s，实际 %s），规则漂移。\n' \
+        "$label" "$p" "$expected" "${actual:-空}"
+      bad=1; }
+  done
+  for p in "${!got[@]}"; do
+    [[ -n ${want[$p]+x} ]] || {
+      printf 'BAD\t%s tailnet 白名单含生效集外端口 %s（生效集 %s），规则漂移。\n' \
+        "$label" "$p" "$expected"
+      bad=1; }
+  done
+  return $bad
+}
+
 # --- iptables 规则集校验（纯函数，逐条白名单）---
 # TSM-LOCK 只允许本项目生成的规则形态；终结 DROP 须为最后一条。
 _tsm_ipt_lock_rule_ok() {
@@ -3755,10 +3989,26 @@ _tsm_ipt_lock_rule_ok() {
     "-p udp -m udp --sport 67 --dport 68 -j ACCEPT"|"-p udp --sport 67 --dport 68 -j ACCEPT"|\
     "-p udp -m udp --sport 547 --dport 546 -j ACCEPT"|"-p udp --sport 547 --dport 546 -j ACCEPT") return 0 ;;
   esac
-  if [[ $rest =~ ^(-s\ fe80::/10\ )?-p\ ipv6-icmp(\ -m\ icmp6)?\ --icmpv6-type\ (destination-unreachable|packet-too-big|time-exceeded|parameter-problem|router-advertisement|neighbour-solicitation|neighbour-advertisement|neighbor-solicitation|neighbor-advertisement|1|2|3|4|134|135|136)\ -j\ ACCEPT$ ]]; then
+  # ND 白名单与生成口径对齐（第二十四轮低危）：生成
+  # 时 ND 类型（134/135/136）恒带 -s fe80::/10，错误
+  # 类型不带；白名单此前 ND 无源也放行，比生成宽。
+  if [[ $rest =~ ^(-s\ fe80::/10\ )?-p\ ipv6-icmp(\ -m\ icmp6)?\ --icmpv6-type\ (destination-unreachable|packet-too-big|time-exceeded|parameter-problem|1|2|3|4)\ -j\ ACCEPT$ ]]; then
+    return 0
+  fi
+  if [[ $rest =~ ^-s\ fe80::/10\ -p\ ipv6-icmp(\ -m\ icmp6)?\ --icmpv6-type\ (router-advertisement|neighbour-solicitation|neighbour-advertisement|neighbor-solicitation|neighbor-advertisement|134|135|136)\ -j\ ACCEPT$ ]]; then
+    return 0
+  fi
+  # tailnet 端口白名单形态（第四十一轮）
+  if [[ $rest =~ ^-i\ tailscale0\ -p\ tcp(\ -m\ tcp)?\ --dport\ [0-9]{1,5}\ -j\ ACCEPT$ ]]; then
     return 0
   fi
   return 1
+}
+
+# Docker 网桥接口名形态（第二十五轮中危 5）：只认
+# br-<12 位小写十六进制>，br-evil/br-+ 通配不算网桥。
+_tsm_is_docker_bridge() { # 接口名
+  [[ $1 =~ ^br-[0-9a-f]{12}$ ]]
 }
 
 _tsm_ipt_fwd_rule_ok() {
@@ -3770,8 +4020,14 @@ _tsm_ipt_fwd_rule_ok() {
     "-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"|\
     "-m state --state ESTABLISHED,RELATED -j ACCEPT"|\
     "-m state --state RELATED,ESTABLISHED -j ACCEPT") return 0 ;;
-    "-i docker0 -j RETURN"|"-i br-+ -j RETURN") return 0 ;;
+    "-i docker0 -j RETURN") return 0 ;;
   esac
+  if [[ $rest =~ ^-i\ (br-[0-9a-f]{12})\ -j\ RETURN$ ]]; then
+    return 0
+  fi
+  if [[ $rest =~ ^-i\ tailscale0\ -p\ tcp(\ -m\ tcp)?\ --dport\ [0-9]{1,5}\ -j\ ACCEPT$ ]]; then
+    return 0
+  fi
   return 1
 }
 
@@ -3780,6 +4036,116 @@ _tsm_ipt_fwd_rule_ok() {
 # 全白名单且终结 DROP 收尾且含 tailscale0 放行、FORWARD 首跳
 # DOCKER-USER（唯一）、DOCKER-USER 首跳 TSM-FWD（唯一）、TSM-FWD
 # 内容全白名单且终结 DROP 收尾且含 tailscale0 放行。
+# Docker 网桥集精确比对（第二十六轮中危 4）：期望集
+# （空格分隔，调用方采集现存网桥传入）与规则中实际
+# RETURN 网桥集必须精确相等——锁后新建网桥未纳入、
+# 已删网桥 RETURN 残留（旧名被非 Docker 接口复用即
+# 绕过）、重复网桥都判不完整。此前只验形态，repair
+# 因此纳入不了新网桥。docker0 计划无条件生成，
+# 同样入集比对（第二十七轮中危 6）：docker0 RETURN
+# 缺失/重复此前不判不完整，容器转发实际被 DROP
+# 或规则漂移无出口。
+# $1=期望集 $2=实际集（空格分隔）；不一致打印 BAD 并返 1。
+_tsm_bridge_set_check() {
+  local expected=$1 actual=$2 b
+  local -A want=() got=()
+  # docker0 无条件期望（计划恒生成其 RETURN）
+  want[docker0]=1
+  for b in $expected; do want[$b]=1; done
+  for b in $actual; do
+    if [[ -n ${got[$b]+x} ]]; then
+      printf 'BAD\tDocker 网桥 %s 的 RETURN 规则重复，锁定不完整（运行 tvm repair 重应用）。\n' "$b"
+      return 1
+    fi
+    got[$b]=1
+  done
+  local bad=0
+  for b in "${!want[@]}"; do
+    if [[ -z ${got[$b]+x} ]]; then
+      printf 'BAD\tDocker 网桥 %s 未纳入转发锁定放行集（锁后新建网络或规则漂移），运行 tvm repair 纳入。\n' "$b"
+      bad=1
+    fi
+  done
+  for b in "${!got[@]}"; do
+    if [[ -z ${want[$b]+x} ]]; then
+      printf 'BAD\t转发规则含已不存在的 Docker 网桥 %s 的 RETURN 残留（旧名复用可绕过），运行 tvm repair 重应用清除。\n' "$b"
+      bad=1
+    fi
+  done
+  return $bad
+}
+
+# 必需集分类（第三十一轮 B1）：白名单只判「每条在
+# 名单内」不判必需集齐全时，缺 lo/established/
+# DHCP/ND 仍判锁定完整、repair/bootcheck 见完整
+# 跳过重应用无自愈出口。分类与白名单同口径（含
+# state 模块、RELATED 顺序、数字 icmp 类型、ND
+# 拼写变体），输出类别名供齐全判定计数。
+_tsm_ipt_lock_rule_class() { # TSM-LOCK 规则 rest
+  local rest
+  rest=$(printf '%s' "$1" | tr -s ' ')
+  case $rest in
+    "-i lo -j ACCEPT") printf 'lo' ;;
+    "-i tailscale0 -j ACCEPT") printf 'tailnet' ;;
+    "-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"|\
+    "-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"|\
+    "-m state --state ESTABLISHED,RELATED -j ACCEPT"|\
+    "-m state --state RELATED,ESTABLISHED -j ACCEPT")
+      printf 'established' ;;
+    "-p udp -m udp --sport 67 --dport 68 -j ACCEPT"|\
+    "-p udp --sport 67 --dport 68 -j ACCEPT")
+      printf 'dhcp4' ;;
+    "-p udp -m udp --sport 547 --dport 546 -j ACCEPT"|\
+    "-p udp --sport 547 --dport 546 -j ACCEPT")
+      printf 'dhcp6' ;;
+    *)
+      if [[ $rest =~ ^-i\ tailscale0\ -p\ tcp(\ -m\ tcp)?\ --dport\ ([0-9]{1,5})\ -j\ ACCEPT$ ]]; then
+        printf 'tailnet-port-%s' "${BASH_REMATCH[2]}"
+      elif [[ $rest =~ ^(-s\ fe80::/10\ )?-p\ ipv6-icmp(\ -m\ icmp6)?\ --icmpv6-type\ (destination-unreachable|1)\ -j\ ACCEPT$ ]]; then
+        printf 'icmp6-err-destination-unreachable'
+      elif [[ $rest =~ ^(-s\ fe80::/10\ )?-p\ ipv6-icmp(\ -m\ icmp6)?\ --icmpv6-type\ (packet-too-big|2)\ -j\ ACCEPT$ ]]; then
+        printf 'icmp6-err-packet-too-big'
+      elif [[ $rest =~ ^(-s\ fe80::/10\ )?-p\ ipv6-icmp(\ -m\ icmp6)?\ --icmpv6-type\ (time-exceeded|3)\ -j\ ACCEPT$ ]]; then
+        printf 'icmp6-err-time-exceeded'
+      elif [[ $rest =~ ^(-s\ fe80::/10\ )?-p\ ipv6-icmp(\ -m\ icmp6)?\ --icmpv6-type\ (parameter-problem|4)\ -j\ ACCEPT$ ]]; then
+        printf 'icmp6-err-parameter-problem'
+      elif [[ $rest =~ ^-s\ fe80::/10\ -p\ ipv6-icmp(\ -m\ icmp6)?\ --icmpv6-type\ (router-advertisement|134)\ -j\ ACCEPT$ ]]; then
+        printf 'nd-router-advert'
+      elif [[ $rest =~ ^-s\ fe80::/10\ -p\ ipv6-icmp(\ -m\ icmp6)?\ --icmpv6-type\ (neighbour-solicitation|neighbor-solicitation|135)\ -j\ ACCEPT$ ]]; then
+        printf 'nd-neighbor-solicit'
+      elif [[ $rest =~ ^-s\ fe80::/10\ -p\ ipv6-icmp(\ -m\ icmp6)?\ --icmpv6-type\ (neighbour-advertisement|neighbor-advertisement|136)\ -j\ ACCEPT$ ]]; then
+        printf 'nd-neighbor-advert'
+      fi
+      ;;
+  esac
+}
+
+_tsm_ipt_fwd_rule_class() { # TSM-FWD 规则 rest
+  local rest
+  rest=$(printf '%s' "$1" | tr -s ' ')
+  case $rest in
+    "-i lo -j ACCEPT") printf 'lo' ;;
+    "-i tailscale0 -j ACCEPT") printf 'tailnet' ;;
+    "-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"|\
+    "-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"|\
+    "-m state --state ESTABLISHED,RELATED -j ACCEPT"|\
+    "-m state --state RELATED,ESTABLISHED -j ACCEPT")
+      printf 'established' ;;
+    *)
+      if [[ $rest =~ ^-i\ tailscale0\ -p\ tcp(\ -m\ tcp)?\ --dport\ ([0-9]{1,5})\ -j\ ACCEPT$ ]]; then
+        printf 'tailnet-port-%s' "${BASH_REMATCH[2]}"
+      fi ;;
+  esac
+}
+
+# $1 可选：期望 Docker 网桥集（空格分隔，可为空串）；
+# 不传则只验形态不比集合（纯解析样本口径），生产
+# 调用方（lock_intact/audit 报告）必须传入现存集。
+# $2 可选：地址族 v4|v6（第三十一轮 B1 必需集分族：
+# v4 须 DHCPv4，v6 须 DHCPv6+ICMPv6 错误类+ND；
+# 生产调用方必须传。纯样本不传时按内容推断：
+# DHCPv4 齐全或 DHCPv6+错误类+ND 齐全才算完整，
+# 两族都不齐判不完整；畸形族参 fail-closed）。
 tsm_audit_fw_rules_check() {
   local line rest chain
   local input_policy="" input_jump_pos=0 input_jump_count=0 input_pos=0
@@ -3787,6 +4153,10 @@ tsm_audit_fw_rules_check() {
   local du_jump_pos=0 du_jump_count=0 du_pos=0
   local lock_exists=0 lock_rules=0 lock_last="" lock_tailnet=0 lock_drop_seen=0
   local fwdchain_exists=0 fwd_rules=0 fwd_last="" fwd_tailnet=0 fwd_drop_seen=0
+  local lock_full=0 fwd_full=0 lock_ports="" fwd_ports="" _cls_port
+  local expected_bridges=${1-__skip__} actual_bridges="" _brest
+  local family=${2:-}
+  local -A lock_classes=() fwd_classes=()
   local hold_seen=0 hold_empty=0
   local bad_msgs=()
   # 两遍扫描：先整表读入判空链豁免（第八轮），再逐行校验。
@@ -3905,7 +4275,13 @@ tsm_audit_fw_rules_check() {
           lock_drop_seen=1
         elif _tsm_ipt_lock_rule_ok "$rest"; then
           lock_last=ACCEPT
-          [[ $rest == "-i tailscale0 -j ACCEPT" ]] && lock_tailnet=1
+          local _cls
+          _cls=$(_tsm_ipt_lock_rule_class "$rest")
+          [[ -n $_cls ]] && lock_classes[$_cls]=1
+          [[ $rest == "-i tailscale0 -j ACCEPT" ]] && { lock_tailnet=1; lock_full=$((lock_full + 1)); }
+          case $_cls in
+            tailnet-port-*) lock_tailnet=1; lock_ports+=" ${_cls#tailnet-port-}" ;;
+          esac
           if ((lock_drop_seen)); then
             bad_msgs+=("TSM-LOCK 放行规则位于终结 DROP 之后（永不生效，管理通道实际被挡）：$rest")
           fi
@@ -3923,7 +4299,17 @@ tsm_audit_fw_rules_check() {
           fwd_drop_seen=1
         elif _tsm_ipt_fwd_rule_ok "$rest"; then
           fwd_last=OK
-          [[ $rest == "-i tailscale0 -j ACCEPT" ]] && fwd_tailnet=1
+          local _fcls
+          _fcls=$(_tsm_ipt_fwd_rule_class "$rest")
+          [[ -n $_fcls ]] && fwd_classes[$_fcls]=1
+          [[ $rest == "-i tailscale0 -j ACCEPT" ]] && { fwd_tailnet=1; fwd_full=$((fwd_full + 1)); }
+          case $_fcls in
+            tailnet-port-*) fwd_tailnet=1; fwd_ports+=" ${_fcls#tailnet-port-}" ;;
+          esac
+          _brest=$(printf '%s' "$rest" | tr -s ' ')
+          if [[ $_brest =~ ^-i\ (docker0|br-[0-9a-f]{12})\ -j\ RETURN$ ]]; then
+            actual_bridges+=" ${BASH_REMATCH[1]}"
+          fi
           if ((fwd_drop_seen)); then
             bad_msgs+=("TSM-FWD 放行规则位于终结 DROP 之后（永不生效）：$rest")
           fi
@@ -3981,6 +4367,7 @@ tsm_audit_fw_rules_check() {
     printf 'BAD\tTSM-LOCK 链尾无终结 DROP，存量 INPUT ACCEPT 规则仍可生效（假锁）。\n'; bad=1
   fi
   ((lock_tailnet == 1)) || { printf 'BAD\tTSM-LOCK 缺 tailscale0 放行，管理通道会被锁死。\n'; bad=1; }
+  _tsm_tailnet_set_check "TSM-LOCK" "$lock_full" "$lock_ports" || bad=1
   if ((fwd_jump_count == 0)); then
     printf 'BAD\tFORWARD 未跳转 DOCKER-USER，Docker 发布端口可能公网可达。\n'; bad=1
   elif ((fwd_jump_pos != 1)); then
@@ -3997,6 +4384,52 @@ tsm_audit_fw_rules_check() {
     printf 'BAD\tTSM-FWD 链尾无终结 DROP，转发锁定不完整。\n'; bad=1
   fi
   ((fwd_tailnet == 1)) || { printf 'BAD\tTSM-FWD 缺 tailscale0 放行，tailnet 转发会被锁死。\n'; bad=1; }
+  _tsm_tailnet_set_check "TSM-FWD" "$fwd_full" "$fwd_ports" || bad=1
+  # 必需集齐全（第三十一轮 B1）：lo/established 两链
+  # 必备；DHCP/ND 按地址族（v4=DHCPv4，v6=DHCPv6+
+  # ICMPv6 错误四类+ND 三类）。缺任一判不完整，
+  # repair/bootcheck 据此重应用自愈。
+  local _req
+  for _req in lo established; do
+    [[ -n ${lock_classes[$_req]+x} ]] || {
+      printf 'BAD\tTSM-LOCK 缺 %s 放行，锁定不完整（运行 tvm repair 重应用）。\n' "$_req"; bad=1; }
+    [[ -n ${fwd_classes[$_req]+x} ]] || {
+      printf 'BAD\tTSM-FWD 缺 %s 放行，转发锁定不完整（运行 tvm repair 重应用）。\n' "$_req"; bad=1; }
+  done
+  local _v6_complete=1
+  for _req in dhcp6 icmp6-err-destination-unreachable \
+              icmp6-err-packet-too-big icmp6-err-time-exceeded \
+              icmp6-err-parameter-problem nd-router-advert \
+              nd-neighbor-solicit nd-neighbor-advert; do
+    [[ -n ${lock_classes[$_req]+x} ]] || _v6_complete=0
+  done
+  case $family in
+    v4)
+      [[ -n ${lock_classes[dhcp4]+x} ]] || {
+        printf 'BAD\tTSM-LOCK 缺 DHCPv4 放行（udp 67->68），地址续租会被锁死，锁定不完整。\n'; bad=1; } ;;
+    v6)
+      for _req in dhcp6 icmp6-err-destination-unreachable \
+                  icmp6-err-packet-too-big \
+                  icmp6-err-time-exceeded \
+                  icmp6-err-parameter-problem \
+                  nd-router-advert nd-neighbor-solicit \
+                  nd-neighbor-advert; do
+        [[ -n ${lock_classes[$_req]+x} ]] || {
+          printf 'BAD\tTSM-LOCK 缺 %s 放行（DHCPv6/ICMPv6/ND 必需集），锁定不完整。\n' "$_req"; bad=1; }
+      done ;;
+    "")
+      if [[ -z ${lock_classes[dhcp4]+x} ]] && \
+         ((_v6_complete == 0)); then
+        printf 'BAD\tTSM-LOCK 必需集不齐（DHCPv4 或 DHCPv6+ICMPv6+ND 均不完整），锁定不完整。\n'
+        bad=1
+      fi ;;
+    *)
+      printf 'BAD\t地址族参数异常（%s），无法判定必需集，锁定完整性不成立。\n' \
+        "$(tsm_strip_ctrl "$family")"; bad=1 ;;
+  esac
+  if [[ $expected_bridges != __skip__ ]]; then
+    _tsm_bridge_set_check "$expected_bridges" "$actual_bridges" || bad=1
+  fi
   for m in "${bad_msgs[@]}"; do
     printf 'BAD\t%s\n' "$m"; bad=1
   done
@@ -4143,8 +4576,14 @@ tsm_audit_dnat_parse() {
     proto="-" dport="-" dest="-" daddr="" iiface="" neg_i=0 neg_d=0
     if [[ $line =~ (^|[[:space:]])-p[[:space:]](tcp|udp)([[:space:]]|$) ]]; then proto=${BASH_REMATCH[2]}; fi
     if [[ $line =~ (^|[[:space:]])--dport[[:space:]]([0-9]+(:[0-9]+)?)([[:space:]]|$) ]]; then dport=${BASH_REMATCH[2]}; fi
+    # multiport --dports 与 --to/--to-port 别名形态
+    # （第二十四轮低危）：报告提取此前漏这两类，
+    # 端口/目标报 '-' 掩盖发布面。
+    if [[ $dport == - && $line =~ (^|[[:space:]])--dports[[:space:]]([0-9]+(:[0-9]+)?(,[0-9]+(:[0-9]+)?)*)([[:space:]]|$) ]]; then dport=${BASH_REMATCH[2]}; fi
     if [[ $line =~ (^|[[:space:]])--to-destination[[:space:]]([^[:space:]]+) ]]; then dest=${BASH_REMATCH[2]}; fi
+    if [[ $dest == - && $line =~ (^|[[:space:]])--to[[:space:]]([^[:space:]]+) ]]; then dest=${BASH_REMATCH[2]}; fi
     if [[ $line =~ (^|[[:space:]])--to-ports[[:space:]]([^[:space:]]+) ]]; then dest="local:${BASH_REMATCH[2]}"; fi
+    if [[ $dest == - && $line =~ (^|[[:space:]])--to-port[[:space:]]([^[:space:]]+) ]]; then dest="local:${BASH_REMATCH[2]}"; fi
     # 否定匹配（审计 M4）：! -i tailscale0 / ! -d tailnet 网段恰是
     # 公网发布，绝不报 tailnet 正常。
     if [[ $line =~ (^|[[:space:]])![[:space:]]-i[[:space:]]([^[:space:]]+) ]]; then
@@ -4179,7 +4618,7 @@ tsm_audit_dnat_parse() {
       # 回程改写不算发布，其余（eth0 等）按公网发布报。
       if [[ $iiface == lo ]]; then
         scope=loopback
-      elif [[ $iiface == docker0 || $iiface == br-* ]]; then
+      elif [[ $iiface == docker0 ]] || _tsm_is_docker_bridge "$iiface"; then
         scope=bridge
       else
         scope=public
@@ -4215,14 +4654,16 @@ tsm_audit_dnat_parse() {
 }
 
 # nft icmpv6 类型集合是否全在白名单内。$1=类型文本（可带花括号/逗号）
-_tsm_nft_icmp6_types_ok() {
-  local types=$1 t
+_tsm_nft_icmp6_types_ok() { # 类型文本 [nd_allowed]
+  local types=$1 nd_allowed=${2:-0} t
   types=${types//\{/} types=${types//\}/} types=${types//,/ }
   for t in $types; do
     case $t in
-      destination-unreachable|packet-too-big|time-exceeded|parameter-problem|\
+      destination-unreachable|packet-too-big|time-exceeded|parameter-problem) ;;
       nd-router-advert|nd-neighbor-solicit|nd-neighbor-advert|\
-      router-advertisement|neighbour-solicitation|neighbour-advertisement) ;;
+      router-advertisement|neighbour-solicitation|neighbour-advertisement)
+        # ND 须 fe80 源限定（与生成口径对齐）
+        ((nd_allowed)) || return 1 ;;
       *) return 1 ;;
     esac
   done
@@ -4236,19 +4677,20 @@ _tsm_nft_input_rule_ok() {
     'iifname "lo" accept'|'iifname lo accept') return 0 ;;
     'iifname "tailscale0" accept'|'iifname tailscale0 accept') return 0 ;;
     'ct state established,related accept'|'ct state related,established accept') return 0 ;;
+    'iifname "tailscale0" tcp dport '[0-9]*' accept'|'iifname tailscale0 tcp dport '[0-9]*' accept') return 0 ;;
     'udp sport 67 udp dport 68 accept'|'udp sport 547 udp dport 546 accept') return 0 ;;
   esac
-  local types=""
+  local types="" nd_allowed=0
   if [[ $rule =~ ^meta\ l4proto\ ipv6-icmp\ icmpv6\ type\ (.+)\ accept$ ]]; then
     types=${BASH_REMATCH[1]}
   elif [[ $rule =~ ^ip6\ saddr\ fe80::/10\ (meta\ l4proto\ ipv6-icmp\ )?icmpv6\ type\ (.+)\ accept$ ]]; then
-    types=${BASH_REMATCH[2]}
+    types=${BASH_REMATCH[2]} nd_allowed=1
   elif [[ $rule =~ ^icmpv6\ type\ (.+)\ accept$ ]]; then
     types=${BASH_REMATCH[1]}
   else
     return 1
   fi
-  _tsm_nft_icmp6_types_ok "$types"
+  _tsm_nft_icmp6_types_ok "$types" "$nd_allowed"
 }
 
 _tsm_nft_forward_rule_ok() {
@@ -4258,10 +4700,66 @@ _tsm_nft_forward_rule_ok() {
     'iifname "lo" return'|'iifname lo return') return 0 ;;
     'iifname "tailscale0" accept'|'iifname tailscale0 accept') return 0 ;;
     'ct state established,related return'|'ct state related,established return') return 0 ;;
+    'iifname "tailscale0" tcp dport '[0-9]*' accept'|'iifname tailscale0 tcp dport '[0-9]*' accept') return 0 ;;
     'iifname "docker0" return'|'iifname docker0 return') return 0 ;;
-    'iifname "br-*" return'|'iifname br-* return') return 0 ;;
   esac
+  rule=${rule//\"/}
+  if [[ $rule =~ ^iifname[[:space:]](br-[0-9a-f]{12})[[:space:]]return$ ]]; then
+    return 0
+  fi
   return 1
+}
+
+# nft input 必需集分类（第三十一轮 B1）：输出类别
+# （每行一个，icmpv6 集合逐类型展开；ND 类只认
+# fe80 源限定形态，与白名单同口径）。
+_tsm_nft_input_rule_classes() { # 规则行
+  local rule
+  rule=$(printf '%s' "$1" | tr -s ' ')
+  case $rule in
+    'iifname "lo" accept'|'iifname lo accept')
+      printf 'lo\n'; return 0 ;;
+    'iifname "tailscale0" accept'|'iifname tailscale0 accept')
+      printf 'tailnet\n'; return 0 ;;
+    'iifname "tailscale0" tcp dport '[0-9]*' accept'|\
+    'iifname tailscale0 tcp dport '[0-9]*' accept')
+      local _nport=${rule##*dport }
+      printf 'tailnet-port-%s\n' "${_nport%% *}"
+      return 0 ;;
+    'ct state established,related accept'|\
+    'ct state related,established accept')
+      printf 'established\n'; return 0 ;;
+    'udp sport 67 udp dport 68 accept')
+      printf 'dhcp4\n'; return 0 ;;
+    'udp sport 547 udp dport 546 accept')
+      printf 'dhcp6\n'; return 0 ;;
+  esac
+  local types="" nd_allowed=0 t
+  if [[ $rule =~ ^meta\ l4proto\ ipv6-icmp\ icmpv6\ type\ (.+)\ accept$ ]]; then
+    types=${BASH_REMATCH[1]}
+  elif [[ $rule =~ ^ip6\ saddr\ fe80::/10\ (meta\ l4proto\ ipv6-icmp\ )?icmpv6\ type\ (.+)\ accept$ ]]; then
+    types=${BASH_REMATCH[2]} nd_allowed=1
+  elif [[ $rule =~ ^icmpv6\ type\ (.+)\ accept$ ]]; then
+    types=${BASH_REMATCH[1]}
+  else
+    return 0
+  fi
+  types=${types//\{/} types=${types//\}/} types=${types//,/ }
+  for t in $types; do
+    case $t in
+      destination-unreachable|packet-too-big|\
+      time-exceeded|parameter-problem)
+        printf 'icmp6-err-%s\n' "$t" ;;
+      nd-router-advert|router-advertisement)
+        ((nd_allowed)) && printf 'nd-router-advert\n' ;;
+      nd-neighbor-solicit|neighbour-solicitation|\
+      neighbor-solicitation)
+        ((nd_allowed)) && printf 'nd-neighbor-solicit\n' ;;
+      nd-neighbor-advert|neighbour-advertisement|\
+      neighbor-advertisement)
+        ((nd_allowed)) && printf 'nd-neighbor-advert\n' ;;
+    esac
+  done
 }
 
 # nft 规则集结构校验（纯函数）：按 table/chain 解析，只认 table inet tsm
@@ -4270,12 +4768,17 @@ _tsm_nft_forward_rule_ok() {
 # （第十三轮 H1，与 hold 表 dormant 判无效同口径）：内容再
 # 完整也是假锁，判锁定不完整；lock_intact 经本函数同步，
 # 重应用计划在 hold 保护下删 dormant 表重建（firewall.sh）。
+# $1 可选期望 Docker 网桥集，口径同 iptables 版。
 tsm_audit_nft_rules_check() {
   local line trimmed cur_table="" cur_chain="" depth=0
   local table_seen=0 hold_table_seen=0 input_seen=0 forward_seen=0
   local table_dormant=0
   local input_hook="" input_policy="" forward_hook=""
   local input_tailnet=0 forward_tailnet=0 forward_last="" forward_rules=0
+  local input_full=0 forward_full=0 input_ports="" forward_ports=""
+  local input_drop_seen=0 forward_drop_seen=0
+  local -A nft_in_classes=() nft_fwd_classes=()
+  local expected_bridges=${1-__skip__} actual_bridges="" _brule
   local bad_msgs=()
   local qrc=0 suspect_active=0
   _TSM_QSTATE=""
@@ -4350,8 +4853,26 @@ tsm_audit_nft_rules_check() {
           [[ $trimmed == *"hook forward"* ]] && forward_hook=forward
         fi
       elif [[ $cur_chain == input ]]; then
-        if _tsm_nft_input_rule_ok "$trimmed"; then
+        if [[ $trimmed == drop ]]; then
+          # 裸 drop 之后规则永不生效（第三十二轮 B1，
+          # 与 iptables TSM-LOCK 对称）：不计数必需集/
+          # tailnet，位置错误本身报 BAD。
+          input_drop_seen=1
+        elif ((input_drop_seen)); then
+          bad_msgs+=("nft input 放行规则位于裸 drop 之后（永不生效）：$trimmed")
+        elif _tsm_nft_input_rule_ok "$trimmed"; then
           [[ $trimmed == *tailscale0* ]] && input_tailnet=1
+          case $trimmed in
+            'iifname "tailscale0" accept'|'iifname tailscale0 accept')
+              input_full=$((input_full + 1)) ;;
+            *'tcp dport '*)
+              local _iport=${trimmed##*dport }
+              input_ports+=" ${_iport%% *}" ;;
+          esac
+          local _ncls
+          while IFS= read -r _ncls; do
+            [[ -n $_ncls ]] && nft_in_classes[$_ncls]=1
+          done <<<"$(_tsm_nft_input_rule_classes "$trimmed")"
         else
           bad_msgs+=("nft input 链含非白名单规则：$trimmed")
         fi
@@ -4359,9 +4880,37 @@ tsm_audit_nft_rules_check() {
         forward_rules=$((forward_rules + 1))
         if [[ $trimmed == drop ]]; then
           forward_last=drop
+          forward_drop_seen=1
+        elif ((forward_drop_seen)); then
+          # drop 之后必需/tailnet/网桥规则永不生效
+          # （第三十二轮 B1，与 iptables TSM-FWD
+          # 对称）：不计数，判不完整。
+          forward_last=other
+          bad_msgs+=("nft forward 放行规则位于终结 drop 之后（永不生效）：$trimmed")
         elif _tsm_nft_forward_rule_ok "$trimmed"; then
           forward_last=ok
           [[ $trimmed == *tailscale0* ]] && forward_tailnet=1
+          case $trimmed in
+            'iifname "tailscale0" accept'|'iifname tailscale0 accept')
+              forward_full=$((forward_full + 1)) ;;
+            *'tcp dport '*)
+              local _fport=${trimmed##*dport }
+              forward_ports+=" ${_fport%% *}" ;;
+          esac
+          local _nfrule
+          _nfrule=$(printf '%s' "$trimmed" | tr -s ' ')
+          case $_nfrule in
+            'iifname "lo" return'|'iifname lo return')
+              nft_fwd_classes[lo]=1 ;;
+            'ct state established,related return'|\
+            'ct state related,established return')
+              nft_fwd_classes[established]=1 ;;
+          esac
+          _brule=$(printf '%s' "$trimmed" | tr -s ' ')
+          _brule=${_brule//\"/}
+          if [[ $_brule =~ ^iifname[[:space:]](docker0|br-[0-9a-f]{12})[[:space:]]return$ ]]; then
+            actual_bridges+=" ${BASH_REMATCH[1]}"
+          fi
         else
           forward_last=other
           bad_msgs+=("nft forward 链含非白名单规则：$trimmed")
@@ -4393,6 +4942,7 @@ tsm_audit_nft_rules_check() {
     printf 'BAD\tnft tsm input 链缺失、hook 错误或策略非 drop，锁定不完整。\n'; bad=1
   fi
   ((input_tailnet == 1)) || { printf 'BAD\tnft input 链缺 tailscale0 放行，管理通道会被锁死。\n'; bad=1; }
+  _tsm_tailnet_set_check "nft input" "$input_full" "$input_ports" || bad=1
   if ((forward_seen == 0)) || [[ $forward_hook != forward ]]; then
     printf 'BAD\tnft tsm forward 链缺失或 hook 错误，Docker 发布端口可能公网可达。\n'; bad=1
   fi
@@ -4400,6 +4950,28 @@ tsm_audit_nft_rules_check() {
     printf 'BAD\tnft forward 链尾无终结 drop，转发锁定不完整。\n'; bad=1
   fi
   ((forward_tailnet == 1)) || { printf 'BAD\tnft forward 链缺 tailscale0 放行。\n'; bad=1; }
+  _tsm_tailnet_set_check "nft forward" "$forward_full" "$forward_ports" || bad=1
+  # 必需集齐全（第三十一轮 B1，nft inet 双族同表：
+  # lo/established/DHCPv4/DHCPv6/ICMPv6 错误四类/
+  # ND 三类 input 必备，forward lo/established 必备）。
+  local _nreq
+  for _nreq in lo established dhcp4 dhcp6 \
+               icmp6-err-destination-unreachable \
+               icmp6-err-packet-too-big \
+               icmp6-err-time-exceeded \
+               icmp6-err-parameter-problem \
+               nd-router-advert nd-neighbor-solicit \
+               nd-neighbor-advert; do
+    [[ -n ${nft_in_classes[$_nreq]+x} ]] || {
+      printf 'BAD\tnft input 链缺 %s 放行（必需集），锁定不完整（运行 tvm repair 重应用）。\n' "$_nreq"; bad=1; }
+  done
+  for _nreq in lo established; do
+    [[ -n ${nft_fwd_classes[$_nreq]+x} ]] || {
+      printf 'BAD\tnft forward 链缺 %s 放行（必需集），转发锁定不完整。\n' "$_nreq"; bad=1; }
+  done
+  if [[ $expected_bridges != __skip__ ]]; then
+    _tsm_bridge_set_check "$expected_bridges" "$actual_bridges" || bad=1
+  fi
   for m in "${bad_msgs[@]}"; do
     printf 'BAD\t%s\n' "$m"; bad=1
   done
@@ -4745,7 +5317,13 @@ tsm_audit_nft_dnat_parse() {
       case $iif_pos in
         tailscale0) scope=tailnet ;;
         lo) scope=loopback ;;
-        docker0|br-*) scope=bridge ;;
+        docker0) scope=bridge ;;
+        br-*)
+          if _tsm_is_docker_bridge "$iif_pos"; then
+            scope=bridge
+          else
+            scope=public
+          fi ;;
         *) scope=public ;;
       esac
     elif ((iif_neg)); then
@@ -4806,7 +5384,7 @@ _tsm_audit_fw_report_once() {
     save_filter=$(awk '/^# save-filter$/{f=1;next} /^# (nat|save-nat)$/{f=0} f' "$1")
     save_nat=$(awk '/^# save-nat$/{f=1;next} /^# (nat|save-filter)$/{f=0} f' "$1")
     rules_rc=0
-    printf '%s\n' "$rules" | tsm_audit_fw_rules_check || rules_rc=$?
+    printf '%s\n' "$rules" | tsm_audit_fw_rules_check "$(tsm_docker_bridges | tr '\n' ' ')" || rules_rc=$?
     if [[ -n $save_filter ]]; then
       if ! reason=$(_tsm_ipt_save_crosscheck filter "$rules" "$save_filter"); then
         printf 'BAD\tfilter 表 -S 与 iptables-save 交叉校验不一致，锁定完整性无法判定（疑似平衡引号换行 comment 伪造段）：%s\n' "$reason"
@@ -4850,7 +5428,7 @@ _tsm_audit_fw_report_once() {
           continue
         fi
         part=0
-        printf '%s\n' "$rules" | tsm_audit_fw_rules_check || part=$?
+        printf '%s\n' "$rules" | tsm_audit_fw_rules_check "$(tsm_docker_bridges | tr '\n' ' ')" "$fam" || part=$?
         fam_rules_rc=$part
         # 第二数据源交叉校验（第九轮 5）：平衡引号换行 comment
         # 可在 -S 里藏伪造锁定段，save 采集失败/不一致一律
@@ -4906,7 +5484,7 @@ _tsm_audit_fw_report_once() {
       fi
       ruleset=$_TSM_NFT_RULESET
       rules_rc=0
-      printf '%s\n' "$ruleset" | tsm_audit_nft_rules_check || rules_rc=$?
+      printf '%s\n' "$ruleset" | tsm_audit_nft_rules_check "$(tsm_docker_bridges | tr '\n' ' ')" || rules_rc=$?
       if ((collect_rc == 2)); then
         printf 'BAD\t%s，锁定完整性无法判定（不能证明无 comment 伪造/藏匿）。\n' \
           "$_TSM_NFT_CROSSCHECK_REASON"
@@ -5180,6 +5758,23 @@ tsm_audit_fw_report() {
 # locked 全局能传回本函数；mktemp 失败时回退旧捕获并按
 # fw_rc 保守判定。guard 一致性同样只看规则集 rc，DNAT
 # 注意不触发 confirmed 不一致误报。
+# 共存报告（第二十九轮中危 5）：检出降级注意；
+# 未检出也明说覆盖边界不降级——未检出不证明无
+# 共存（改名/自定义 unit、脚本/cron 重载、停用
+# 残留规则、其他 nft base chain、云外层防火墙
+# 均不在名单覆盖内）。
+_tsm_audit_coexist_report() {
+  local managers=""
+  managers=$(_tsm_foreign_fw_managers)
+  if [[ -n $managers ]]; then
+    printf '\n[注意] 检测到异类防火墙/虚拟化管理器共存（%s）：其规则重载可能覆盖或重排锁定规则（nftables.service 开机加载配置常含 flush），input 链可能 DROP tailnet 流量；audit 不查其链内容。共存前请在测试机验证，或停用后锁网。\n' \
+      "$managers"
+    return 1
+  fi
+  printf '\n[提示] 未检出已知异类防火墙管理器共存（名单：ufw/firewalld/nftables.service/shorewall/ferm/fail2ban/Podman/libvirt，按二进制与 unit 状态判定，不查其链内容）；改名/自定义 unit、脚本或 cron/timer 重载、已停用但残留的规则、其他 nft base chain、云/宿主机外层防火墙不在覆盖内，未检出不证明无共存。\n'
+  return 0
+}
+
 tsm_audit_report() {
   local rc=0 part fw_out="" fw_rc=0 locked=0 rules_rc=1 fw_tmp=""
   _TSM_AUDIT_RULES_LOCKED=0
@@ -5222,6 +5817,17 @@ tsm_audit_report() {
       tsm_guard_audit_check "$guard_rc" || part=$?
       ((part > rc)) && rc=$part
     fi
+  fi
+  # 共存复检（第二十八轮中危）：异类防火墙管理器
+  # 此前只在 lock 前警告，audit 全绿掩盖共存风险
+  # （nftables.service 开机 flush、fail2ban/shorewall/
+  # ferm 重载覆盖、ufw/firewalld 链 DROP tailnet）。
+  # 全量 audit 明说并降级退出码；只报在场不查其链。
+  if [[ -z ${1:-} && -z ${2:-} ]] &&
+     declare -F _tsm_foreign_fw_managers >/dev/null; then
+    part=0
+    _tsm_audit_coexist_report || part=$?
+    ((part > rc)) && rc=$part
   fi
   return $rc
 }

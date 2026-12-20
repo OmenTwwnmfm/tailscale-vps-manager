@@ -79,7 +79,7 @@ tsm_validate_environment() {
   # 防止控制 root 进程环境者把锁网/回滚命令执行换成任意程序。
   if ! tsm_test_mode; then
     local hook
-    for hook in TSM_FW_EXEC TSM_GUARD_TIMER_CMD; do
+    for hook in TSM_FW_EXEC TSM_GUARD_TIMER_CMD TSM_TAILSCALE_CMD TSM_CLOUDFLARED_CMD TSM_SYSTEMCTL_CMD TSM_APT_GET_CMD TSM_DNF_CMD TSM_CURL_CMD TSM_SSHD_CMD TSM_SETUP_OS_RELEASE TSM_SETUP_KEYRING_DIR TSM_SETUP_SOURCES_DIR TSM_SETUP_SSHD_DROPIN TSM_SETUP_SSH_SOCKET_DROPIN TSM_SETUP_CF_CERT TSM_SETUP_CF_CRED_DIR TSM_SETUP_CF_BIN TSM_SETUP_YUM_REPOS_DIR; do
       if [[ -n ${!hook:-} ]]; then
         printf '错误：%s 是测试注入钩子，生产模式下禁止设置。\n' "$hook" >&2
         return 1

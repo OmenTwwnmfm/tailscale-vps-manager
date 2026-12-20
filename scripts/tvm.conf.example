@@ -20,3 +20,11 @@ TSM_VW_PORTS=""
 
 # 签名自更新：1=要求签名（默认），0=关闭（仅临时排错）
 TSM_UPDATE_REQUIRE_SIGNED=1
+
+# SSH 端口（白名单校验与管理通道保护用）
+TSM_SSH_PORT=22
+
+# tailnet 来源 TCP 端口白名单（空格分隔，如 22 9999 8081）；
+# 空=旧形态 tailnet 全端口（迁移默认）。非空必须包含 SSH 端口；
+# 变更只经 unlock->lock pending/confirm 生效。
+TSM_TAILNET_PORTS=""

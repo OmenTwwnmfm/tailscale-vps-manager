@@ -6,12 +6,55 @@
 # 安全红线：本项目会改防火墙。任何真实改动必须显式确认 + 可回滚；
 # 绝不把维护者锁在门外是第一原则。默认只读，写操作一律走 guard。
 
-TSM_VERSION="0.0.0"
-
+# 版本单一数据源（第二十五轮开源就绪）：只读仓库根
+# VERSION 文件，脚本内不再硬编码第二份。VERSION 仅作
+# 显示与发布校验，不参与任何安全判定，故不做信任检查；
+# 缺失/畸形时显示 unknown 并在 version 子命令明说，
+# 不假报版本号。
+# 版本解析（第二十九轮低危）：恰一行、无 BOM/空格/
+# 多余行、拒前导零与超大分量；允许可选 LF/CRLF
+# 结尾或无尾换行。CI/release 同口径（见 workflow）。
+# 入参为文件路径，输出版本或返回 1。
+_tsm_version_parse() { # VERSION 文件路径
+  local f=$1 size content
+  [[ -f $f && ! -L $f ]] || return 1
+  size=$(stat -c %s -- "$f" 2>/dev/null) || return 1
+  [[ $size =~ ^[0-9]+$ ]] && ((size >= 5 && size <= 32)) ||
+    return 1
+  content=$(cat -- "$f" 2>/dev/null) || return 1
+  # $(...) 已剥尾部换行；内部仍有换行/回车即多余行
+  # （CRLF 的 \r 在行尾，单独剥一次）。
+  content=${content%$'\r'}
+  [[ $content != *$'\n'* && $content != *$'\r'* ]] ||
+    return 1
+  [[ $content =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]] ||
+    return 1
+  printf '%s' "$content"
+}
+TSM_VERSION="unknown"
+# 脚本目录以参数展开求得（第四十八轮 M-A′），
+# 不调用外部目录名工具。
 _tsm_self=${BASH_SOURCE[0]}
-TSM_SCRIPTS_DIR=$(cd "$(dirname "$_tsm_self")" && pwd -P)
-TSM_ROOT=$(cd "$TSM_SCRIPTS_DIR/.." && pwd -P)
+case $_tsm_self in
+  */*)
+    _tsm_self_dir=${_tsm_self%/*}
+    [[ -n $_tsm_self_dir ]] || _tsm_self_dir=/
+    ;;
+  *) _tsm_self_dir=. ;;
+esac
+TSM_SCRIPTS_DIR=$(cd -- "$_tsm_self_dir" && pwd -P)
+TSM_ROOT=$(cd -- "$TSM_SCRIPTS_DIR/.." && pwd -P)
 TSM_LIB_DIR=$TSM_SCRIPTS_DIR/lib
+unset _tsm_self _tsm_self_dir
+TSM_VERSION=$(_tsm_version_parse "$TSM_ROOT/VERSION") ||
+  TSM_VERSION="unknown"
+# 发布通道（第二十九轮低危）：真机验证完成前整品
+# experimental，CLI 各入口统一标注；摘标须与文档
+# 同批改，不按版本号自动摘。
+TSM_RELEASE_CHANNEL="experimental"
+TSM_VERSION_LABEL="v$TSM_VERSION experimental（预发布，未真机验证）"
+[[ $TSM_VERSION == unknown ]] &&
+  TSM_VERSION_LABEL="unknown experimental（预发布，未真机验证）"
 
 # --- 路径（bootstrap 前先定，测试模式判定依赖状态目录位置）---
 tsm_default_conf_path() {
@@ -48,19 +91,23 @@ tsm_canon_path() {
   local p=$1
   [[ $p == /* ]] || return 1
   if command -v realpath >/dev/null 2>&1; then
-    realpath -m -- "$p" 2>/dev/null
-    return
+    # realpath 失败回退词法规范化（第二十四轮低危），
+    # 不把空结果交给调用方当判定依据。
+    realpath -m -- "$p" 2>/dev/null && return 0
   fi
+  # 词法回退：read 切分不做 glob 展开（此前
+  # for part in $p 会把 * 段展开成当前目录文件名）。
   local part out=()
-  local IFS='/'
-  for part in $p; do
+  local -a parts=()
+  IFS=/ read -ra parts <<<"$p"
+  for part in "${parts[@]}"; do
     case $part in
       ''|.) ;;
       ..) ((${#out[@]})) && unset 'out[-1]' ;;
       *) out+=("$part") ;;
     esac
   done
-  unset IFS
+  local IFS='/'
   printf '/%s' "${out[*]}"
   ((${#out[@]})) || printf '/'
   printf '\n'
@@ -100,7 +147,7 @@ fi
 
 # 外部文本打印前剥控制字符（含 ESC），防终端转义注入。
 tsm_strip_ctrl() {
-  printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037\177'
+  printf '%s' "$1" | tr -d '\000-\010\012-\037\177'
 }
 
 # 剥 iptables -S 行中的 comment 段（审计 M2）：comment 内容可伪造
@@ -190,7 +237,9 @@ while [[ $TSM_CLOUDFLARED_CONF == */ && $TSM_CLOUDFLARED_CONF != / ]]; do
   TSM_CLOUDFLARED_CONF=${TSM_CLOUDFLARED_CONF%/}
 done
 TSM_VW_PORTS=""              # Vaultwarden 本地端口（空格分隔），用于隧道暴露检测
-TSM_UPDATE_REQUIRE_SIGNED=1  # 签名自更新默认开；v0.0.0 尚无签名钥匙，见 docs/维护者签名.md
+TSM_TAILNET_PORTS=${TSM_TAILNET_PORTS:-} # tailnet 来源 TCP 端口白名单（空格分隔）；空=旧形态 tailnet 全端口（迁移默认）
+TSM_SSH_PORT=${TSM_SSH_PORT:-22}        # SSH 端口，白名单非空时必须包含（防锁死管理通道）
+TSM_UPDATE_REQUIRE_SIGNED=1  # 签名自更新默认开；尚无签名钥匙，见 docs/维护者签名.md
 
 # 配置值校验：拼进命令/systemd 单元的值必须先过白名单形状，
 # 防止空格/引号注入与无意义数值。
@@ -200,6 +249,85 @@ _tsm_uint_in_range() { # 值 下限 上限
   [[ $value =~ ^(0|[1-9][0-9]*)$ ]] || return 1
   ((${#value} <= ${#max})) || return 1
   ((10#$value >= min && 10#$value <= max))
+}
+
+# tailnet 端口白名单（第四十一轮/0.2.0）：空=旧形态
+# （tailnet 全端口放行，迁移默认，已锁机器升级不
+# 改变规则）；非空=锁网规则只放行列出的 TCP 端口
+# （INPUT 与 FORWARD 同集），其余 tailnet 入站 DROP。
+# 防锁死：非空必须包含 SSH 端口（TSM_SSH_PORT）；
+# established 放行保护当前会话；白名单变更只经
+# unlock->lock 的 pending/confirm 流程生效（生效集
+# 落 guard 状态，repair/bootcheck 按状态集重应用，
+# 改配置不直接改已锁规则）。UDP tailnet 服务在白
+# 名单开启时不放行（DHCP/ICMPv6 必需集不变）。
+tsm_tailnet_ports_normalize() { # 端口串 -> 去重保序规范串
+  # 变量名避开全文件 out 数组用法（第四十五轮
+  # 追加9：SC2178/SC2128 五条 warning 改名消警）。
+  local p normalized_ports=""
+  for p in $1; do
+    case " $normalized_ports " in
+      *" $p "*) ;;
+      *) normalized_ports="${normalized_ports:+$normalized_ports }$p" ;;
+    esac
+  done
+  printf '%s' "$normalized_ports"
+}
+# 形态校验（第四十五轮追加1/4）：只验 token 为
+# 合法 TCP 端口且数量有界，不要求含当前配置 SSH
+# 端口——guard 状态旧集以落盘集/实际端口为准，
+# 配置端口变更不得砖 confirm/repair 恢复路径。
+tsm_tailnet_ports_shape_validate() { # 端口串；空合法
+  local p count=0
+  for p in $1; do
+    _tsm_uint_in_range "$p" 1 65535 || return 1
+    count=$((count + 1))
+    ((count <= 64)) || return 1
+  done
+  return 0
+}
+tsm_tailnet_ports_validate() { # 端口串；空合法，非空须含配置 SSH 端口
+  local p ssh_found=0
+  tsm_tailnet_ports_shape_validate "$1" || return 1
+  for p in $1; do
+    [[ $p == "${TSM_SSH_PORT:-22}" ]] && ssh_found=1
+  done
+  [[ -z $1 || $ssh_found == 1 ]]
+}
+# 生效白名单（第四十五轮追加1 读路径校验）：
+# pending/confirmed/rollback-failed 时以 guard
+# 状态落盘集为准并做形态校验，伪造/畸形集
+# fail-closed 返回非零且无输出，不直达 firewall
+# eval 落规则、审计不自证；否则配置值做完整
+# 校验（含配置 SSH 端口）。旧状态无字段=空=
+# 旧形态迁移（字段剥离由证据完整性判定，见
+# guard.sh，bootcheck 仍重应用全端口锁定保公网
+# 关闭并红字报证据不足）。
+tsm_tailnet_ports_effective() {
+  local status="" ports=""
+  if declare -F tsm_guard_status >/dev/null 2>&1 &&
+     declare -F tsm_guard_read >/dev/null 2>&1; then
+    status=$(tsm_guard_status 2>/dev/null) || status=""
+    case $status in
+      pending|confirmed|rollback-failed)
+        ports=$(tsm_guard_read tailnet_ports 2>/dev/null) || ports=""
+        ports=$(tsm_tailnet_ports_normalize "$ports")
+        if ! tsm_tailnet_ports_shape_validate "$ports"; then
+          printf '错误：guard 状态 tailnet_ports 畸形（%s），拒绝使用该白名单集（fail-closed，不落规则）。经救援控制台核查后 tvm unlock/重新 lock。\n' \
+            "$(tsm_strip_ctrl "$ports")" >&2
+          return 1
+        fi
+        printf '%s' "$ports"
+        return 0 ;;
+    esac
+  fi
+  ports=$(tsm_tailnet_ports_normalize "${TSM_TAILNET_PORTS:-}")
+  if ! tsm_tailnet_ports_validate "$ports"; then
+    printf '错误：配置白名单 TSM_TAILNET_PORTS 畸形或不含 SSH 端口 %s（%s），拒绝使用（fail-closed，不落规则）。\n' \
+      "${TSM_SSH_PORT:-22}" "$(tsm_strip_ctrl "$ports")" >&2
+    return 1
+  fi
+  printf '%s' "$ports"
 }
 
 # WebDAV 数据目录护栏（第九轮审计 11）：部署计划会对该目录
@@ -280,6 +408,9 @@ _tsm_uint_in_range() { # 值 下限 上限
 # 共用本名单与 token 名单，口径一致。
 _tsm_webdav_basename_sensitive() { # $1=单个路径段或子项名
   local lower=${1,,}
+  # token 空格（第二十九轮低危）：空白归一为分隔符，
+  # "api key.txt"/"secret file" 不绕敏感名判定。
+  lower=${lower//[[:space:]]/-}
   case $lower in
     authorized_keys*|\
     passwd*|shadow*|gshadow*|sudoers*|htpasswd*|.htpasswd*|\
@@ -342,7 +473,11 @@ _tsm_webdav_basename_sensitive() { # $1=单个路径段或子项名
     apikey|apikey[-_.]*|*[-_.]apikey|*[-_.]apikey[-_.]*|\
     apikeys|apikeys[-_.]*|*[-_.]apikeys|*[-_.]apikeys[-_.]*|\
     auth.json|auth.json[-_.]*|\
-    *[-_.]auth.json|*[-_.]auth.json[-_.]*)
+    *[-_.]auth.json|*[-_.]auth.json[-_.]*|\
+    .git|.git[-_.]*|.svn|.svn[-_.]*|.hg|.hg[-_.]*|\
+    .terraform|.terraform[-_.]*|*.tfstate|*.tfstate.*|\
+    1[-_.]panel|1[-_.]panel[-_.]*|\
+    *[-_.]1[-_.]panel|*[-_.]1[-_.]panel[-_.]*)
       return 0 ;;
   esac
   return 1
@@ -355,6 +490,7 @@ _tsm_webdav_basename_sensitive() { # $1=单个路径段或子项名
 # 子串匹配，my..dir、tsm-webdav、webdav2024 等专用名不误拒。
 _tsm_webdav_name_sensitive() { # $1=单个路径段或子项名
   local lower=${1,,} token cand
+  lower=${lower//[[:space:]]/-}
   # 快速预筛：不含任一敏感子串直接放行，子项扫描量大时省切分。
   case $lower in
     *backup*|*vaultwarden*|*bitwarden*|*tailscale*|*cloudflared*|\
@@ -747,10 +883,25 @@ tsm_conf_validate() {
     0|1) ;;
     *) printf '错误：TSM_UPDATE_REQUIRE_SIGNED=%s 无效（0|1）。\n' "$TSM_UPDATE_REQUIRE_SIGNED" >&2; ok=0 ;;
   esac
+  if ! _tsm_uint_in_range "$TSM_SSH_PORT" 1 65535; then
+    printf '错误：TSM_SSH_PORT=%s 无效（须为 1..65535）。\n' "$TSM_SSH_PORT" >&2; ok=0
+  fi
+  if ! tsm_tailnet_ports_validate "$TSM_TAILNET_PORTS" >/dev/null; then
+    printf '错误：TSM_TAILNET_PORTS=%s 无效（空格分隔 TCP 端口，非空时必须包含 SSH 端口 %s，防锁死管理通道）。\n' \
+      "$TSM_TAILNET_PORTS" "$TSM_SSH_PORT" >&2; ok=0
+  else
+    TSM_TAILNET_PORTS=$(tsm_tailnet_ports_normalize "$TSM_TAILNET_PORTS")
+  fi
   ((ok == 1))
 }
 
 tsm_conf_load() {
+  if [[ -L $TSM_CONF && ! -e $TSM_CONF ]]; then
+    # 悬空符号链接（第二十三轮低危）：此前静默按无
+    # 配置走默认值，旧 tsm.conf 也被吞掉不读。
+    printf '错误：配置文件 %s 是悬空符号链接，拒绝加载（请修复链接或删除后改用 tsm.conf）。\n' "$TSM_CONF" >&2
+    return 1
+  fi
   if [[ -e $TSM_CONF && ! -f $TSM_CONF ]]; then
     printf '错误：配置文件 %s 不是普通文件（目录/特殊文件），拒绝加载。\n' "$TSM_CONF" >&2
     return 1
@@ -768,6 +919,9 @@ tsm_conf_load() {
     fi
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
+      # 配置 BOM 首键（第二十四轮低危）：UTF-8 BOM
+      # 在文件首使首键被判畸形行静默忽略，剥掉再解析。
+      line=${line#$'\xef\xbb\xbf'}
       line=${line%%#*}
       if [[ ! $line =~ ^[[:space:]]*([A-Z_][A-Z0-9_]*)[[:space:]]*=[[:space:]]*(.*[^[:space:]])?[[:space:]]*$ ]]; then
         # 畸形行不静默忽略：形似键写错（如小写键）须警告维护者
@@ -779,7 +933,7 @@ tsm_conf_load() {
       value=${value%\"} value=${value#\"} value=${value%\'} value=${value#\'}
       case $key in
         TSM_FW_BACKEND|TSM_GUARD_TIMEOUT|TSM_WEBDAV_PORT|TSM_WEBDAV_DIR|\
-        TSM_CLOUDFLARED_CONF|TSM_VW_PORTS|TSM_UPDATE_REQUIRE_SIGNED)
+        TSM_CLOUDFLARED_CONF|TSM_VW_PORTS|TSM_UPDATE_REQUIRE_SIGNED|TSM_TAILNET_PORTS|TSM_SSH_PORT)
           printf -v "$key" '%s' "$value" ;;
         *) printf '警告：忽略未知配置键 %s\n' "$key" >&2 ;;
       esac
@@ -823,7 +977,9 @@ tsm_log() { # tsm_log 级别 消息...
   local msg log_dir
   msg="[$(date '+%F %T')] [$level] $*"
   printf '%s\n' "$msg" >&2
-  log_dir=$(dirname "$TSM_LOG")
+  log_dir=${TSM_LOG%/*}
+  [[ $log_dir == "$TSM_LOG" ]] && log_dir=.
+  [[ -n $log_dir ]] || log_dir=/
   # 日志不跟随符号链接（第八轮 2）：日志本体或父目录是符号链接、
   # 本体是目录/特殊文件时只打 stderr，不写文件，防 root 追加写
   # 进用户文件。生产模式再过路径信任检查（属主/权限/祖先链）；
@@ -841,13 +997,258 @@ tsm_log() { # tsm_log 级别 消息...
 log_info() { tsm_log 信息 "$@"; }
 log_warn() { tsm_log 警告 "$@"; }
 log_error() { tsm_log 错误 "$@"; }
+log_ok() { tsm_log 完成 "$@"; }
 
 # --- 通用助手 ---
 tsm_have() { command -v "$1" >/dev/null 2>&1; }
 
+# 外部命令封装（第四十轮配置向导）：tailscale/
+# cloudflared/systemctl/apt-get/dnf/curl/sshd 一律
+# 经 tsm_cmd 执行。测试模式可用 TSM_<NAME>_CMD
+# 环境变量覆盖命令路径（stub fixture）；生产模式
+# 设了覆盖一律拒绝执行（与 TSM_FW_EXEC 同口径，
+# 防环境注入把 root 操作导向任意程序）。
+_tsm_cmd_override_var() { # 命令名 -> 覆盖变量名
+  case $1 in
+    tailscale) printf 'TSM_TAILSCALE_CMD' ;;
+    cloudflared) printf 'TSM_CLOUDFLARED_CMD' ;;
+    systemctl) printf 'TSM_SYSTEMCTL_CMD' ;;
+    apt-get) printf 'TSM_APT_GET_CMD' ;;
+    dnf) printf 'TSM_DNF_CMD' ;;
+    curl) printf 'TSM_CURL_CMD' ;;
+    sshd) printf 'TSM_SSHD_CMD' ;;
+    *) return 1 ;;
+  esac
+}
+tsm_cmd_path() { # 命令名 -> 实际路径/名字，未装返回 1
+  local name=$1 var override
+  var=$(_tsm_cmd_override_var "$name") || {
+    tsm_have "$name" && { printf '%s' "$name"; return 0; }
+    return 1
+  }
+  override=${!var:-}
+  if [[ -n $override ]]; then
+    tsm_test_mode || return 2
+    [[ -x $override ]] || return 1
+    printf '%s' "$override"
+    return 0
+  fi
+  tsm_have "$name" || return 1
+  printf '%s' "$name"
+}
+tsm_have_cmd() { tsm_cmd_path "$1" >/dev/null 2>&1; }
+
+# 生产环境白名单（第四十七轮 M-A′）：逐命令
+# env -i + 必要集，不再逐变量枚举中和——枚举
+# 永远漏下一类（curl 的 CURL_CA_BUNDLE/
+# SSL_CERT_*/SSLKEYLOGFILE、cloudflared 的
+# SSL/proxy/NO_AUTOUPDATE、apt 的 proxy/SSL、
+# dnf 的 DNF_VAR_*/DNF0-9/proxy、systemctl 的
+# DBUS_SYSTEM_BUS_ADDRESS/XDG_RUNTIME_DIR/
+# SYSTEMD_*、python3 的 PYTHONPATH/PYTHONHOME
+# 均曾残留）。白名单外一律不进子进程：proxy
+# 环境变量不保留（取舍：调用者环境 proxy 可
+# 改向下载/隧道连接并泄漏元数据；确需代理时
+# 写 root 所有的系统配置——apt.conf.d/dnf.conf
+# 的代理项仍生效，curl/cloudflared 直连失败
+# 明说不静默绕行；自定义 CA 同理装系统信任库，
+# 不认 SSL_CERT_FILE 等环境指向）。必要集：
+# PATH 钉死系统目录、HOME=/root（与 cert 判定
+# 一致）、LANG/LC_ALL 固定；apt-get 另钉
+# DEBIAN_FRONTEND=noninteractive 防交互挂起，
+# cloudflared 另钉 NO_AUTOUPDATE=true 防调用
+# 期间自更新换二进制。测试模式保留继承环境与
+# TSM_<NAME>_CMD 覆盖（stub fixture）。
+TSM_PINNED_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+_tsm_env_bin() {
+  if [[ -x /usr/bin/env ]]; then printf '/usr/bin/env'
+  elif [[ -x /bin/env ]]; then printf '/bin/env'
+  else return 1; fi
+}
+# $1=命令名；输出白名单赋值（每行一条）
+_tsm_cmd_env_assignments() { # 命令名
+  printf 'PATH=%s\nHOME=/root\nLANG=C.UTF-8\nLC_ALL=C.UTF-8\n' \
+    "$TSM_PINNED_PATH"
+  case $1 in
+    apt-get) printf 'DEBIAN_FRONTEND=noninteractive\n' ;;
+    cloudflared) printf 'NO_AUTOUPDATE=true\n' ;;
+    python3) printf 'PYTHONDONTWRITEBYTECODE=1\nPYTHONNOUSERSITE=1\n' ;;
+  esac
+}
+tsm_cmd() { # tsm_cmd 命令名 参数...
+  local name=$1; shift
+  local path rc=0
+  path=$(tsm_cmd_path "$name") || rc=$?
+  if ((rc == 2)); then
+    printf '[错误] %s 是测试注入钩子，生产模式下拒绝执行。\n' \
+      "$(_tsm_cmd_override_var "$name")" >&2
+    return 1
+  fi
+  ((rc == 0)) || return 127
+  if tsm_test_mode; then
+    "$path" "$@"
+    return $?
+  fi
+  # 解析为绝对路径再 env -i：env 的 PATH 搜索用
+  # 白名单 PATH，裸名会绕开入口已钉死的解析
+  # 结果；入口（tvm-manager.sh）生产模式已把
+  # 全局 PATH 钉死为同一串，command -v 只命中
+  # 系统目录。
+  if [[ $path != */* ]]; then
+    path=$(command -v "$path") || return 127
+  fi
+  local env_bin
+  env_bin=$(_tsm_env_bin) || return 127
+  local -a assignments=()
+  local line
+  while IFS= read -r line; do
+    assignments+=("$line")
+  done < <(_tsm_cmd_env_assignments "$name")
+  "$env_bin" -i "${assignments[@]}" "$path" "$@"
+}
+
+# python3 统一封装（第四十七轮 M-A′）：生产
+# env -i 白名单 + -I 隔离模式（忽略
+# PYTHONPATH/PYTHONHOME/用户 site，sys.path
+# 不含 cwd/脚本目录）；测试模式保留继承环境
+# 但同样 -I，fixture 的 PYTHONPATH 不得注入
+# 解析代码。全部 python3 调用点经此，不裸调。
+tsm_python3() { # tsm_python3 参数...
+  local path
+  path=$(command -v python3) || return 127
+  if tsm_test_mode; then
+    "$path" -I "$@"
+    return $?
+  fi
+  local env_bin
+  env_bin=$(_tsm_env_bin) || return 127
+  local -a assignments=()
+  local line
+  while IFS= read -r line; do
+    assignments+=("$line")
+  done < <(_tsm_cmd_env_assignments python3)
+  "$env_bin" -i "${assignments[@]}" "$path" -I "$@"
+}
+
+# unit 启用/运行状态（第二十八轮中危，第二十九轮
+# 移入 common 供 ssh.socket 判定共用，第三十一轮
+# A1 收紧，第三十三轮 A1 两阶段退出码守卫）：输出
+# active|enabled|disabled|not-found|unknown。
+# active 即使 disabled 也算运行中；enabled 未启动
+# 仍按声明判；disabled 含 masked（未启用未运行）。
+# 两阶段都核对输出与退出码一致（真实 systemctl
+# 口径）：is-active 只认 active/0 与
+# inactive|failed/3 及不存在 unit 的 inactive/4
+# （第三十四轮：真实 systemd 对不存在 unit 打印
+# inactive 退出码 4，须落 is-enabled 双重确认，
+# 否则未装 nftables 等机器恒 unknown 假阳性警告；
+# failed/4 等未实测组合仍 unknown），
+# activating/deactivating/
+# reloading/unknown/空输出/多行/输出与退出码矛盾
+# （active/3、inactive/0）/超时（124/137）/异常
+# 退出码一律 unknown fail-closed，不落 is-enabled
+# ——停用但被依赖拉起（activating）或查询抖动时，
+# disabled/masked 不得让声明被忽略、共存判定假
+# 阴性。只有明确 inactive/failed 才继续看
+# is-enabled：enabled 家族（enabled/enabled-
+# runtime/static/indirect/generated）只认退出码
+# 0，disabled/masked 家族只认 1，not-found 只认
+# 打印 not-found 且退出码 1（旧版）/4（新版）；
+# 空输出是查询失败/报错/超时，不是 not-found
+# （真 not-found 会打印 not-found），超时/异常
+# 退出码/输出与退出码矛盾/未列形态（linked/
+# alias/transient/bad 等）一律 unknown。
+# systemctl 缺失同样 unknown（与查询失败同为
+# 判不出，消费端文案须区分缺失与查询失败，
+# 见 _tsm_systemd_unavailable_reason）。
+# 测试模式可用 TSM_TEST_UNIT_STATES=
+# "ufw.service=disabled ssh.socket=active" 注入，
+# 不读宿主 systemd；无注入按 unknown（fail-safe）。
+_tsm_unit_state() { # unit
+  local unit=$1 pair
+  if tsm_test_mode; then
+    for pair in ${TSM_TEST_UNIT_STATES:-}; do
+      if [[ ${pair%%=*} == "$unit" ]]; then
+        printf '%s' "${pair#*=}"
+        return 0
+      fi
+    done
+    printf 'unknown'
+    return 0
+  fi
+  tsm_have systemctl || { printf 'unknown'; return 0; }
+  local _unit_out="" _unit_rc=0
+  _unit_out=$(tsm_timeout 5 tsm_cmd systemctl is-active "$unit" \
+    2>/dev/null) || _unit_rc=$?
+  case "$_unit_out/$_unit_rc" in
+    active/0) printf 'active'; return 0 ;;
+    inactive/3|failed/3|inactive/4) ;;
+    *) printf 'unknown'; return 0 ;;
+  esac
+  _unit_out="" _unit_rc=0
+  _unit_out=$(tsm_timeout 5 tsm_cmd systemctl is-enabled "$unit" \
+    2>/dev/null) || _unit_rc=$?
+  case "$_unit_out/$_unit_rc" in
+    enabled/0|enabled-runtime/0|static/0|indirect/0|\
+    generated/0)
+      printf 'enabled' ;;
+    disabled/1|masked/1|masked-runtime/1)
+      printf 'disabled' ;;
+    not-found/1|not-found/4)
+      printf 'not-found' ;;
+    *) printf 'unknown' ;;
+  esac
+}
+
+# systemd unit 搜索路径全集（systemd.unit 的 system
+# 实例顺序，第三十一轮 A2 单一数据源）：guard 开机
+# unit 核对与 ssh.socket 监听解析共用同一份清单，
+# 不得各维护一份——只查 /etc + /run + /usr/lib +
+# /lib 会漏掉更高优先级的 system.control
+# （set-property 持久 drop-in 落点）、transient、
+# generator 输出目录与 system.attached，在高优先
+# 级目录放同名 unit/drop-in 即遮蔽被解析的那份。
+_tsm_systemd_prod_search_dirs() {
+  printf '%s\n' \
+    /etc/systemd/system.control \
+    /run/systemd/system.control \
+    /run/systemd/transient \
+    /run/systemd/generator.early \
+    /etc/systemd/system \
+    /etc/systemd/system.attached \
+    /run/systemd/system \
+    /run/systemd/system.attached \
+    /run/systemd/generator \
+    /usr/local/lib/systemd/system \
+    /usr/lib/systemd/system \
+    /lib/systemd/system \
+    /run/systemd/generator.late
+}
+
 # 外部命令超时包装：挂起即失败，不挂死菜单/体检。
 tsm_timeout() { # tsm_timeout 秒 命令...
   local secs=$1; shift
+  # shell 函数（如 tsm_cmd 封装）不能被 timeout(1)
+  # exec：子 shell 后台跑 + 看门狗超时杀，语义同
+  # timeout --kill-after（先 TERM 后 KILL）。
+  if declare -F "$1" >/dev/null 2>&1; then
+    local pid waited=0 rc=0 limit=$((secs * 20))
+    "$@" &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+      if ((waited >= limit)); then
+        kill -TERM "$pid" 2>/dev/null || true
+        sleep 2
+        kill -KILL "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null
+        return 124
+      fi
+      sleep 0.05 2>/dev/null || sleep 1
+      waited=$((waited + 1))
+    done
+    wait "$pid" || rc=$?
+    return $rc
+  fi
   if tsm_have timeout; then
     timeout --kill-after=2 "$secs" "$@"
   else
@@ -860,7 +1261,7 @@ tsm_timeout() { # tsm_timeout 秒 命令...
 tsm_fsync_path() { # tsm_fsync_path 路径（文件或目录）
   local path=$1
   if tsm_have python3; then
-    python3 -c 'import os,sys; fd=os.open(sys.argv[1], os.O_RDONLY); os.fsync(fd); os.close(fd)' \
+    tsm_python3 -c 'import os,sys; fd=os.open(sys.argv[1], os.O_RDONLY); os.fsync(fd); os.close(fd)' \
       "$path" 2>/dev/null
     return $?
   fi
@@ -887,7 +1288,7 @@ tsm_confirm_yes() { # tsm_confirm_yes 提示语
     return 1
   fi
   printf '%s\n输入 yes 继续，其他任意输入取消：' "$prompt" >&2
-  read -r answer || return 1
+  IFS= read -r answer || return 1
   [[ $answer == yes ]]
 }
 

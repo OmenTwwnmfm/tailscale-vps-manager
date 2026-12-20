@@ -516,7 +516,7 @@ ingress:
 EOF
 rc=0; out9=$(tsm_tunnel_report "$yaml_conf" 2>&1) || rc=$?
 check "9-8 catch-all 指向真实服务 rc 非零" 1 "$rc"
-case $out9 in *"[注意] catch-all -> http://localhost:3000"*) check "9-8 catch-all 真实服务明说注意" 1 1 ;; *) check "9-8 catch-all 真实服务明说注意" 1 0 ;; esac
+case $out9 in *"白名单"*"[未核实] catch-all -> http://localhost:3000"*) check "9-8 catch-all 真实服务白名单未核实" 1 1 ;; *) check "9-8 catch-all 真实服务白名单未核实" 1 0 ;; esac
 cat >"$yaml_conf" <<'EOF'
 ingress:
   - path: /vault
@@ -594,6 +594,7 @@ cat >"$yaml_conf" <<'EOF'
 ingress:
   - hostname: app.example.com
     service: http://localhost:8080
+  - service: http_status:404
 EOF
 rc=0; out9=$(TSM_VW_PORTS="" tsm_tunnel_report "$yaml_conf" 2>&1) || rc=$?
 check "9-低 localhost:8080 未配 VW_PORTS rc 非零" 1 "$rc"
@@ -744,7 +745,7 @@ ingress:
     service: http_status:404
 EOF
 rc=0; out10=$(tsm_tunnel_report "$TSM_STATE/tunnel-tilde.yml" 2>&1) || rc=$?
-case $out10 in *"[正常] catch-all -> http_status:404"*) check "第十轮4 hostname ~ catch-all 终结正常" 1 1 ;; *) check "第十轮4 hostname ~ catch-all 终结正常" 1 0 ;; esac
+case $out10 in *"白名单"*"[未核实] catch-all -> http_status:404"*) check "第十轮4 hostname ~ 白名单未核实" 1 1 ;; *) check "第十轮4 hostname ~ 白名单未核实" 1 0 ;; esac
 cat >"$TSM_STATE/tunnel-quoted-null.yml" <<'EOF'
 ingress:
   - hostname: "null"
@@ -1306,19 +1307,19 @@ ingress:
 EOF
 rc=0; out14=$(tsm_tunnel_report "$TSM_STATE/tunnel14-dup.yml" 2>&1) || rc=$?
 check "第十四轮低危 重复 service 键非零" 1 "$rc"
-case $out14 in *"无法判定"*"重复键"*) check "第十四轮低危 重复键明说无法判定" 1 1 ;; *) check "第十四轮低危 重复键明说无法判定" 1 0 ;; esac
+case $out14 in *"无法判定"*"白名单"*"重复"*) check "第十四轮低危 重复键明说无法判定" 1 1 ;; *) check "第十四轮低危 重复键明说无法判定" 1 0 ;; esac
 case $out14 in *"[正常] app.example.com"*) check "第十四轮低危 重复键不报正常" 1 0 ;; *) check "第十四轮低危 重复键不报正常" 1 1 ;; esac
 cat >"$TSM_STATE/tunnel14-dupflow.yml" <<'EOF'
 ingress: [{hostname: app.example.com, service: http://localhost:3000, service: http://vaultwarden:8080}]
 EOF
 rc=0; out14=$(tsm_tunnel_report "$TSM_STATE/tunnel14-dupflow.yml" 2>&1) || rc=$?
 check "第十四轮低危 flow 重复 service 键非零" 1 "$rc"
-case $out14 in *"无法判定"*"重复键"*) check "第十四轮低危 flow 重复键明说" 1 1 ;; *) check "第十四轮低危 flow 重复键明说" 1 0 ;; esac
+case $out14 in *"无法判定"*"白名单"*) check "第十四轮低危 flow 白名单明说" 1 1 ;; *) check "第十四轮低危 flow 白名单明说" 1 0 ;; esac
 printf 'ingress:\n\t- hostname: app.example.com\n\t  service: http://localhost:3000\n  - service: http_status:404\n' \
   >"$TSM_STATE/tunnel14-tab.yml"
 rc=0; out14=$(tsm_tunnel_report "$TSM_STATE/tunnel14-tab.yml" 2>&1) || rc=$?
 check "第十四轮低危 tab 缩进非零" 1 "$rc"
-case $out14 in *"无法判定"*"tab 缩进"*) check "第十四轮低危 tab 缩进明说无法判定" 1 1 ;; *) check "第十四轮低危 tab 缩进明说无法判定" 1 0 ;; esac
+case $out14 in *"无法判定"*"tab"*) check "第十四轮低危 tab 明说无法判定" 1 1 ;; *) check "第十四轮低危 tab 明说无法判定" 1 0 ;; esac
 
 # --- 第十四轮低危：配置路径尾斜杠规范化接受 ---
 wd14=$(mktemp -d)
@@ -1655,7 +1656,7 @@ fi
 : >"$cf17"
 rc=0; out17=$(tsm_tunnel_report "$cf17" 2>&1) || rc=$?
 check "第十七轮中危10 tunnel_report空配置 rc1" 1 "$rc"
-case $out17 in *"无法判定"*"未解析到 ingress"*) check "第十七轮中危10 tunnel_report空配置明说" 1 1 ;; *) check "第十七轮中危10 tunnel_report空配置明说" 1 0 ;; esac
+case $out17 in *"无法判定"*"白名单"*"为空"*) check "第十七轮中危10 tunnel_report空配置明说" 1 1 ;; *) check "第十七轮中危10 tunnel_report空配置明说" 1 0 ;; esac
 
 # --- 第十七轮中危11：运行进程与被核对配置绑定 ---
 # cmdline fixture：<fixture>/<pid>/{comm,cmdline[,cwd]}，
@@ -2198,7 +2199,7 @@ ingress:
   - service: http_status:404
 EOF
 rc=0; tsm_tunnel_panel_ingress_hits "$cf18_url" 9999 >/dev/null 2>&1 || rc=$?
-check "第十八轮低危c hits顶层url为null不降级 rc1" 1 "$rc"
+check "第十八轮低危c hits顶层url未知键白名单 rc2" 2 "$rc"
 unset _TSM_CLOUDFLARED_PROC_FIXTURE
 
 # --- 第十八轮低危(b)：denylist 补 bit-warden/serviceaccount.json ---
@@ -2314,7 +2315,7 @@ ingress:
     service: http://blog:2368
   - service: http_status:404
 EOF
-check "第十九轮中危10 hits顶层token为null且url空不降级 rc1" 1 "$(cf19_hits_rc)"
+check "第十九轮中危10 hits顶层token/url未知键白名单 rc2" 2 "$(cf19_hits_rc)"
 # ingress 条目内的缩进 url: 字段不是顶层，不降级
 cat >"$cf19" <<'EOF'
 ingress:
@@ -2323,7 +2324,7 @@ ingress:
     url: http://127.0.0.1:9999
   - service: http_status:404
 EOF
-check "第十九轮中危10 hits条目内url字段不降级 rc1" 1 "$(cf19_hits_rc)"
+check "第十九轮中危10 hits条目内url未知字段白名单 rc2" 2 "$(cf19_hits_rc)"
 
 # --- 第十九轮低危：warp-routing 存在降级、显式关闭不降级 ---
 cat >"$cf19" <<'EOF'
@@ -2355,7 +2356,7 @@ check "第十九轮低危 hits flow warp-routing开启 rc2" 2 "$(cf19_hits_rc)"
 cat >"$cf19" <<'EOF'
 {warp-routing: {enabled: false}, ingress: [{hostname: blog.example.com, service: http://blog:2368}, {service: http_status:404}]}
 EOF
-check "第十九轮低危 hits flow warp-routing关闭不降级 rc1" 1 "$(cf19_hits_rc)"
+check "第十九轮低危 hits flow warp-routing白名单 rc2" 2 "$(cf19_hits_rc)"
 # --- 第十九轮中危11：配置 mtime 晚于进程启动降级 ---
 cat >"$cf19" <<'EOF'
 ingress:
@@ -2520,7 +2521,7 @@ for ok_dir in /srv/gcloudy/webdav /srv/azure-data/webdav \
   check "第十九轮低危 denylist无害路径段放行 [$ok_dir]" 0 "$rc"
 done
 
-# --- 第十九轮低危：菜单 [8] 退出码聚合不被 plan 覆写 ---
+# --- 第十九轮低危：菜单 WebDAV 项（原 [8]，第三十八轮重编号 [05]）退出码聚合不被 plan 覆写 ---
 # status 暴露 rc=2、plan 拒绝 rc=1，菜单退出码须为 2
 cf19_bin=$TSM_STATE/cf19-bin
 # 数据目录须在状态目录之外（状态子树本身在 denylist 内）
@@ -2541,12 +2542,12 @@ TSM_WEBDAV_PORT=18081
 TSM_WEBDAV_DIR=$wd19/menu-webdav
 TSM_CLOUDFLARED_CONF=$TSM_STATE/no-cloudflared.yml
 EOF
-rc=0; out19=$(printf '8\n0\n' |
+rc=0; out19=$(printf '05\n00\n' |
   TSM_CONF="$TSM_STATE/cf19-menu.conf" \
   PATH="$cf19_bin:$PATH" \
   bash scripts/tvm-manager.sh 2>&1) || rc=$?
-check "第十九轮低危 菜单8退出码取最大值 rc2" 2 "$rc"
-case $out19 in *"[暴露]"*"WebDAV 不应暴露"*) check "第十九轮低危 菜单8明说WebDAV暴露" 1 1 ;; *) check "第十九轮低危 菜单8明说WebDAV暴露" 1 0 ;; esac
+check "第十九轮低危 菜单05退出码取最大值 rc2" 2 "$rc"
+case $out19 in *"[暴露]"*"WebDAV 不应暴露"*) check "第十九轮低危 菜单05明说WebDAV暴露" 1 1 ;; *) check "第十九轮低危 菜单05明说WebDAV暴露" 1 0 ;; esac
 
 # --- 第二十轮中危12：顶层起始形态分类（BOM/统一缩进/
 # 锚点标签 flow/缩进 flow/flow 合并键/平标量撇号）---
@@ -2627,7 +2628,7 @@ EOF
 check "第二十轮中危12 hits根序列无法归类 rc2" 2 "$(cf19_hits_rc)"
 cf20_report
 check "第二十轮中危12 tunnel_report根序列 rc1" 1 "$rc20"
-case $out20 in *"无法判定"*"顶层起始形态无法归类"*) check "第二十轮中危12 根序列明说无法归类" 1 1 ;; *) check "第二十轮中危12 根序列明说无法归类" 1 0 ;; esac
+case $out20 in *"无法判定"*"白名单"*) check "第二十轮中危12 根序列明说白名单" 1 1 ;; *) check "第二十轮中危12 根序列明说白名单" 1 0 ;; esac
 # 正常块式/flow/中文注释/引号值含撇号不误报
 cat >"$cf19" <<'EOF'
 # 中文注释
@@ -2645,9 +2646,9 @@ case $out20 in *"[正常] blog.example.com"*) check "第二十轮中危12 正常
 cat >"$cf19" <<'EOF'
 {tunnel: "abc'def", ingress: [{hostname: blog.example.com, service: http://blog:2368}, {service: http_status:404}]}
 EOF
-check "第二十轮中危12 hits正常flow引号撇号不误报 rc1" 1 "$(cf19_hits_rc)"
+check "第二十轮中危12 hits flow白名单 rc2" 2 "$(cf19_hits_rc)"
 cf20_report
-check "第二十轮中危12 tunnel_report正常flow rc0" 0 "$rc20"
+check "第二十轮中危12 tunnel_report flow白名单 rc1" 1 "$rc20"
 
 # --- 第二十轮中危13：bastion/socks/hello-world/
 # quick-tunnel 模式同 --url 降级（=false 除外）---
@@ -2685,7 +2686,7 @@ for mode_key20 in bastion socks5 hello-world quick-tunnel; do
   check "第二十轮中危13 hits顶层$mode_key20开启 rc2" 2 "$(cf19_hits_rc)"
   printf '%s: false\ningress:\n  - hostname: blog.example.com\n    service: http://blog:2368\n  - service: http_status:404\n' \
     "$mode_key20" >"$cf19"
-  check "第二十轮中危13 hits顶层$mode_key20关闭不降级 rc1" 1 "$(cf19_hits_rc)"
+  check "第二十轮中危13 hits顶层$mode_key20未知键白名单 rc2" 2 "$(cf19_hits_rc)"
 done
 # ingress service: bastion / socks-proxy
 cat >"$cf19" <<'EOF'
@@ -2769,7 +2770,7 @@ check "第二十轮低危 hits flow warp嵌套enabled关闭不豁免 rc2" 2 "$(c
 cat >"$cf19" <<'EOF'
 {warp-routing: {enabled: false, foo: {enabled: true}}, ingress: [{hostname: blog.example.com, service: http://blog:2368}, {service: http_status:404}]}
 EOF
-check "第二十轮低危 hits flow warp直接enabled关闭豁免 rc1" 1 "$(cf19_hits_rc)"
+check "第二十轮低危 hits flow warp白名单 rc2" 2 "$(cf19_hits_rc)"
 cat >"$cf19" <<'EOF'
 warp-routing:
   enabled: true
@@ -2787,7 +2788,7 @@ ingress:
   service: http://blog:2368
 - service: http_status:404
 EOF
-check "第二十轮中危12 hits ingress序列同缩进不误报 rc1" 1 "$(cf19_hits_rc)"
+check "第二十轮中危12 hits ingress序列同缩进白名单 rc2" 2 "$(cf19_hits_rc)"
 
 # --- 第二十轮低危：含 NUL 配置降级且 stderr 无噪声 ---
 err20=$TSM_STATE/err20.txt
@@ -2881,7 +2882,7 @@ check "第二十一轮中危7 hits flow显式锚点bastion rc2" 2 "$(cf19_hits_r
 cat >"$cf19" <<'EOF'
 {&a warp-routing: false, ingress: [{hostname: blog.example.com, service: http://blog:2368}, {service: http_status:404}]}
 EOF
-check "第二十一轮中危7 hits锚点warp关闭不降级 rc1" 1 "$(cf19_hits_rc)"
+check "第二十一轮中危7 hits锚点warp白名单 rc2" 2 "$(cf19_hits_rc)"
 # 解析失败的顶层 flow 段无法归类，不静默放弃
 cat >"$cf19" <<'EOF'
 {my.key: abc, ingress: [{hostname: blog.example.com, service: http://blog:2368}, {service: http_status:404}]}
@@ -2891,14 +2892,14 @@ check "第二十一轮中危7 hits flow段解析失败无法归类 rc2" 2 "$(cf1
 cat >"$cf19" <<'EOF'
 {tunnel: &a abc, ingress: [{hostname: blog.example.com, service: http://blog:2368}, {service: http_status:404}]}
 EOF
-check "第二十一轮中危7 hits锚点值侧不误报 rc1" 1 "$(cf19_hits_rc)"
+check "第二十一轮中危7 hits锚点值侧白名单 rc2" 2 "$(cf19_hits_rc)"
 cf20_report
-check "第二十一轮中危7 tunnel_report锚点值侧 rc0" 0 "$rc20"
-case $out20 in *"[正常] blog.example.com"*) check "第二十一轮中危7 锚点值侧报正常" 1 1 ;; *) check "第二十一轮中危7 锚点值侧报正常" 1 0 ;; esac
+check "第二十一轮中危7 tunnel_report锚点值侧白名单 rc1" 1 "$rc20"
+case $out20 in *"白名单"*"[未核实] blog.example.com"*) check "第二十一轮中危7 锚点值侧未核实" 1 1 ;; *) check "第二十一轮中危7 锚点值侧未核实" 1 0 ;; esac
 cat >"$cf19" <<'EOF'
 {tunnel: abc, ingress: [{hostname: blog.example.com, service: http://blog:2368}, {service: http_status:404}],}
 EOF
-check "第二十一轮中危7 hits flow尾逗号不误报 rc1" 1 "$(cf19_hits_rc)"
+check "第二十一轮中危7 hits flow尾逗号白名单 rc2" 2 "$(cf19_hits_rc)"
 
 # --- 第二十一轮中危8：链式代理与 unix socket 身份 ---
 panel21=$TSM_STATE/panel21.tsv
@@ -3175,5 +3176,101 @@ for ok_dir in /srv/clashroyale/webdav /srv/author/webdav; do
   rc=0; ( tsm_webdav_dir_ok "$ok_dir" ) >/dev/null 2>&1 || rc=$?
   check "第二十二轮低危 denylist无害路径段放行 [$ok_dir]" 0 "$rc"
 done
+
+# --- 第二十三轮中危 3：unix-socket 三形态同 --url ---
+cat >"$cf19" <<'EOF'
+ingress:
+  - hostname: blog.example.com
+    service: http://blog:2368
+  - service: http_status:404
+EOF
+for us_arg in "--unix-socket /run/1panel.sock" \
+              "--unix-socket=/run/1panel.sock" \
+              "-unix-socket /run/x.sock" "--unix-socket="; do
+  # shellcheck disable=SC2086
+  cf19_panel_case cloudflared tunnel run --config "$cf19" $us_arg
+  check "第二十三轮3 cmdline $us_arg 无法判定 rc1" 1 "$rc"
+  case $out19 in *"面板绑定合规"*) check "第二十三轮3 $us_arg 不报合规" 1 0 ;; *) check "第二十三轮3 $us_arg 不报合规" 1 1 ;; esac
+done
+cf19_panel_case cloudflared tunnel run --config "$cf19" --unix-socket
+check "第二十三轮3 cmdline --unix-socket缺值 rc1" 1 "$rc"
+cf19_panel_case cloudflared --unix-socket /run/x.sock tunnel run \
+  --config "$cf19"
+check "第二十三轮3 cmdline tunnel前--unix-socket rc1" 1 "$rc"
+# 取值位置的 --unix-socket 是 --logfile 的值，不误报
+cf19_panel_case cloudflared tunnel run --logfile --unix-socket \
+  --config "$cf19"
+check "第二十三轮3 取值位置--unix-socket绑定 rc0" 0 "$rc"
+# environ 三形态 + 布尔 false 豁免 + 空值不触发
+for env23 in "TUNNEL_UNIX_SOCKET=/run/1panel.sock" \
+             "TUNNEL_BASTION=true" "TUNNEL_HELLO_WORLD=true" \
+             "TUNNEL_HOSTNAME=panel.example.com"; do
+  reset_cf17_proc
+  make_cf17_proc 101 cloudflared tunnel run --config "$cf19"
+  printf '%s\0' "$env23" >"$cf17_proc/101/environ"
+  rc=0; out19=$(
+    _TSM_CLOUDFLARED_PROC_FIXTURE=$cf17_proc
+    tsm_panel_bind_check "$panel19" "$cf19" 2>&1
+  ) || rc=$?
+  check "第二十三轮3 environ $env23 无法判定 rc1" 1 "$rc"
+done
+for env23 in "TUNNEL_BASTION=false" "TUNNEL_HELLO_WORLD=0" \
+             "TUNNEL_UNIX_SOCKET="; do
+  reset_cf17_proc
+  make_cf17_proc 101 cloudflared tunnel run --config "$cf19"
+  printf '%s\0' "$env23" >"$cf17_proc/101/environ"
+  rc=0; out19=$(
+    _TSM_CLOUDFLARED_PROC_FIXTURE=$cf17_proc
+    tsm_panel_bind_check "$panel19" "$cf19" 2>&1
+  ) || rc=$?
+  check "第二十三轮3 environ $env23 不误报 rc0" 0 "$rc"
+done
+# 顶层 unix-socket:/hostname: 键与 ingress 并存降级
+for top23 in "unix-socket: /run/1panel.sock" \
+             '"unix-socket": /run/x.sock' \
+             "Unix-Socket: /run/x.sock" \
+             "unix-socket: false" \
+             "hostname: panel.example.com"; do
+  printf '%s\ningress:\n  - hostname: blog.example.com\n    service: http://blog:2368\n  - service: http_status:404\n' \
+    "$top23" >"$cf19"
+  check "第二十三轮3 hits顶层[$top23] rc2" 2 "$(cf19_hits_rc)"
+  cf20_report
+  check "第二十三轮3 report顶层[$top23] rc1" 1 "$rc20"
+  case $out20 in *"[正常]"*) check "第二十三轮3 顶层[$top23]不报正常" 1 0 ;; *) check "第二十三轮3 顶层[$top23]不报正常" 1 1 ;; esac
+done
+printf 'unix-socket:\n  /run/x.sock\ningress:\n  - hostname: blog.example.com\n    service: http://blog:2368\n  - service: http_status:404\n' >"$cf19"
+check "第二十三轮3 hits顶层unix-socket换行值 rc2" 2 "$(cf19_hits_rc)"
+printf '{unix-socket: /run/x.sock, ingress: [{hostname: blog.example.com, service: http://blog:2368}, {service: http_status:404}]}\n' >"$cf19"
+check "第二十三轮3 hits flow顶层unix-socket rc2" 2 "$(cf19_hits_rc)"
+printf 'unix-socket: null\ningress:\n  - hostname: blog.example.com\n    service: http://blog:2368\n  - service: http_status:404\n' >"$cf19"
+check "第二十三轮3 hits顶层unix-socket未知键白名单 rc2" 2 "$(cf19_hits_rc)"
+# originRequest proxyType: socks 同 --socks5 降级
+cat >"$cf19" <<'EOF'
+ingress:
+  - hostname: blog.example.com
+    service: http://blog:2368
+    originRequest:
+      proxyType: socks
+  - service: http_status:404
+EOF
+check "第二十三轮3 hits proxyType socks rc2" 2 "$(cf19_hits_rc)"
+cat >"$cf19" <<'EOF'
+ingress:
+  - hostname: blog.example.com
+    service: http://blog:2368
+    originRequest:
+      proxyType: ""
+  - service: http_status:404
+EOF
+check "第二十三轮3 hits proxyType空不降级 rc1" 1 "$(cf19_hits_rc)"
+# service unix+tls: 身份判定同 unix:
+cat >"$cf19" <<'EOF'
+ingress:
+  - hostname: app.example.com
+    service: unix+tls:/run/vaultwarden.sock
+  - service: http_status:404
+EOF
+cf20_report
+check "第二十三轮3 report unix+tls vaultwarden rc2" 2 "$rc20"
 
 exit $fail

@@ -10,24 +10,74 @@ permissions:
 
 jobs:
   lint-test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 固定 runner 版本不用 latest，避免镜像滚动导致工具版本漂移、
+    # 告警/断言口径无声变化。ubuntu-26.04 不是 GitHub 托管 runner
+    # 的可用标签（双机 26.10 验证在真机做，不靠 CI），矩阵用
+    # 24.04 + 22.04 覆盖两个 LTS 的工具链差异。
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    # 测试套件现有 42 个文件，完整执行可能超过 40 分钟，
+    # runner 还含 checkout/ShellCheck 下载，设 90
+    # 避免慢 runner 误杀（第二十九轮中危 8）。
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with: { fetch-depth: 0 }
+        # CI 只读不推送，不持久化凭据进 .git/config。
+        with: { fetch-depth: 0, persist-credentials: false }
       # 签名自更新校验 main 目标提交，未签名提交进 main 会让
-      # UPDATE_REQUIRE_SIGNED 安装静默断更。仅 push main 时门禁：
-      # PR 合并提交天生未签名。allowed-signers 取自仓库树，这是纪律
-      # 门禁不是信任根。v0.0.0 尚无签名钥匙与 allowed-signers 文件，
-      # 文件不存在时跳过并警告；首个签名版本起自动生效。
+      # UPDATE_REQUIRE_SIGNED 安装静默断更。仅 push main 时门禁。
+      # 合并纪律见 CONTRIBUTING「签名与合并」：维护者本地合并/
+      # cherry-pick 后逐提交签名再推 main，不用 GitHub 网页
+      # merge/squash/rebase（其提交非维护者签名，门禁必红）。
+      # 门禁逻辑在 .github/scripts/verify-main-signatures.sh
+      # （可本地样本验证）：验 push 引入的全部提交（普通 push
+      # 验区间、强推改写验不属于 before 历史的全部提交、首推
+      # （before 全零）只验 HEAD 并警告——已知局限，靠分支
+      # 保护禁强推与维护者本地逐提交验签兜底；before 为空/
+      # 未设置/畸形/取不到一律 fail-closed，不当首推放行）；
+      # allowed-signers
+      # 优先取 before 提交的树，删文件自拆门禁不生效，钥匙
+      # 轮换须先用旧钥匙签名引入新钥匙行（docs/维护者签名.md）。
+      # 这是纪律门禁不是信任根。尚无签名钥匙与 allowed-signers
+      # 文件且历史从未有过时警告跳过；历史曾有而被
+      # 删除则 fail（删文件自拆堵死，第二十九轮）。
+      # 注意与 release.yml 的取舍不同：CI 门禁缺钥匙只警告（不挡
+      # 日常开发），但 release 附件构建缺钥匙直接失败（见该文件）。
       - name: maintainer signature on main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
-          if [[ -f docs/maintainer-allowed-signers ]]; then
-            git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-commit HEAD
-          else
-            echo "::warning::docs/maintainer-allowed-signers 不存在，签名门禁未启用（v0.0.0 占位）"
+          # 强推后 before 对象可能不在克隆内，先按
+          # SHA fetch（取不到时门禁脚本 fail-closed，
+          # 不只验 HEAD 放行）。
+          if [[ $BEFORE =~ ^[0-9a-f]{40}$ && \
+                $BEFORE != 0000000000000000000000000000000000000000 ]]; then
+            git fetch --no-tags origin "$BEFORE" || true
           fi
+          bash .github/scripts/verify-main-signatures.sh
+      - name: version consistency
+        run: |
+          # 与运行时 _tsm_version_parse 同口径（第二十
+          # 九轮低危）：恰一行、无空白/BOM/多余行、拒
+          # 前导零；文档检查锚定状态行，不全文件 grep。
+          ver=$(cat VERSION)
+          [[ $(grep -c . VERSION) == 1 ]] || {
+            echo "::error::VERSION 须恰一行"; exit 1; }
+          [[ $ver =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]] || {
+            echo "::error::VERSION 格式异常：$ver"; exit 1; }
+          grep -qE "^> 状态：.*v$ver" README.md || {
+            echo "::error::README.md 状态行未含 v$ver，升版漏改"; exit 1; }
+          grep -qE "^> Status:.*v$ver" README.en.md || {
+            echo "::error::README.en.md Status 行未含 v$ver，升版漏改"; exit 1; }
+          grep -qE "^\| 最新发布版（当前为 $ver" SECURITY.md || {
+            echo "::error::SECURITY.md 支持表未含 $ver，升版漏改"; exit 1; }
+          grep -qE "^## v$ver" CHANGELOG.md || {
+            echo "::error::CHANGELOG.md 顶部未含 ## v$ver，升版漏改"; exit 1; }
+          echo "版本一致性通过：$ver"
       # 固定 ShellCheck 版本，避免 runner 预装版本漂移导致告警口径变化。
       # 下载后先校验固定 sha256 再解压执行（第十四轮低危）：
       # ShellCheck 官方 release 未随附校验和文件，此值经两个
@@ -48,6 +98,6 @@ jobs:
             --strip-components=1 -C /tmp "shellcheck-${ver}/shellcheck"
           /tmp/shellcheck --version
           /tmp/shellcheck -x --source-path=scripts --severity=warning \
-            run.sh scripts/*-manager.sh scripts/tvm-common.sh scripts/lib/*.sh tests/*.sh
+            run.sh scripts/*-manager.sh scripts/tvm-common.sh scripts/lib/*.sh tests/*.sh .github/scripts/*.sh
       - name: tests
         run: bash tests/check.sh

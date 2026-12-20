@@ -17,7 +17,12 @@ check() {
 }
 
 out=$(bash scripts/tvm-manager.sh version)
-check "version" "tailscale-vps-manager 0.0.0" "$out"
+check "version 首行与 VERSION 单一数据源一致" \
+  "tailscale-vps-manager $(cat VERSION)" "$(printf '%s\n' "$out" | head -n 1)"
+case $out in
+  *experimental*) echo "ok - version experimental 标注" ;;
+  *) echo "FAIL - version experimental 标注"; fail=1 ;;
+esac
 
 out=$(bash scripts/tvm-manager.sh help)
 case $out in
@@ -28,13 +33,15 @@ esac
 rc=0; bash scripts/tvm-manager.sh bogus-cmd >/dev/null 2>&1 || rc=$?
 check "未知命令退出码" 64 "$rc"
 
-out=$(bash scripts/tvm-manager.sh lock --dry-run)
+out=$(bash scripts/tvm-manager.sh lock --dry-run 2>&1 || true)
 case $out in
   *"INPUT DROP"*) echo "ok - lock dry-run" ;;
   *) echo "FAIL - lock dry-run"; fail=1 ;;
 esac
 
-out=$(bash scripts/tvm-manager.sh unlock --dry-run)
+# 第二十八轮：dry-run 口径对齐正式 unlock，另一后端
+# 无法判定环境下退出码非零属预期，只验输出形态。
+out=$(bash scripts/tvm-manager.sh unlock --dry-run 2>&1 || true)
 case $out in
   *dry-run*) echo "ok - unlock dry-run" ;;
   *) echo "FAIL - unlock dry-run"; fail=1 ;;
@@ -56,7 +63,7 @@ case $out in
   *未启用*) echo "ok - update 明说未启用" ;;
   *) echo "FAIL - update 明说未启用"; fail=1 ;;
 esac
-out=$(bash scripts/tvm-manager.sh lock --dry-run)
+out=$(bash scripts/tvm-manager.sh lock --dry-run 2>&1 || true)
 case $out in
   *"TSM-LOCK -j DROP"*"DOCKER-USER"*) echo "ok - lock dry-run 含终结 DROP 与转发锁定" ;;
   *) echo "FAIL - lock dry-run 含终结 DROP 与转发锁定"; fail=1 ;;
@@ -104,7 +111,9 @@ printf 'backend=iptables\ndeadline_epoch=1\ntimer_pid=0\ntimer_kind=\nstatus=pen
 printf 'TSM_GUARD_TIMEOUT=abc\n' >"$TSM_CONF"
 rc=0
 out=$(TSM_FW_EXEC="$TSM_STATE/fake-exec" bash scripts/tvm-manager.sh _guard-bootcheck 2>&1) || rc=$?
-check "H3 配置非法 bootcheck 仍回滚 rc" 0 "$rc"
+# legacy 无证据 pending：回滚照常，但证据失败
+# 携带终局 2（第三十三轮 A3）。
+check "H3 配置非法 bootcheck 仍回滚 rc" 2 "$rc"
 check "H3 配置非法 bootcheck 后 rolled-back" "rolled-back" "$(awk -F= '$1=="status"{print $2}' "$TSM_GUARD_STATE")"
 case $out in
   *降级*) echo "ok - H3 降级警告明说" ;;

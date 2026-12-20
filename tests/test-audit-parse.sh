@@ -6,6 +6,7 @@ export TSM_TEST_MODE=1
 TSM_STATE=$(mktemp -d)
 export TSM_STATE
 export TSM_CONF=$TSM_STATE/none.conf
+export TSM_DOCKER_BRIDGES=br-0123456789ab
 # shellcheck source=../scripts/tvm-common.sh
 source scripts/tvm-common.sh
 for m in audit firewall vhm-link; do tsm_load_lib "$m"; done
@@ -162,7 +163,7 @@ locked='-P INPUT DROP
 -A TSM-FWD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A TSM-FWD -i tailscale0 -j ACCEPT
 -A TSM-FWD -i docker0 -j RETURN
--A TSM-FWD -i br-+ -j RETURN
+-A TSM-FWD -i br-0123456789ab -j RETURN
 -A TSM-FWD -j DROP'
 rc=0; printf '%s\n' "$locked" | tsm_audit_fw_rules_check >/dev/null || rc=$?
 check "H1 锁定完整 rc" 0 "$rc"
@@ -265,7 +266,9 @@ nft_locked='table inet tsm {
 \t\tct state established,related accept
 \t\tiifname "tailscale0" accept
 \t\tudp sport 67 udp dport 68 accept
-\t\tmeta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big } accept
+\t\tudp sport 547 udp dport 546 accept
+\t\tmeta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+\t\tip6 saddr fe80::/10 meta l4proto ipv6-icmp icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
 \t}
 \tchain forward {
 \t\ttype filter hook forward priority -10; policy accept;
@@ -273,7 +276,7 @@ nft_locked='table inet tsm {
 \t\tct state established,related return
 \t\tiifname "tailscale0" accept
 \t\tiifname "docker0" return
-\t\tiifname "br-*" return
+\t\tiifname "br-0123456789ab" return
 \t\tdrop
 \t}
 }'
@@ -475,7 +478,7 @@ nft_hold_good='table inet tsmhold {
 		ct state established,related accept
 		iifname "tailscale0" accept
 		iifname "docker0" accept
-		iifname "br-*" accept
+		iifname "br-0123456789ab" accept
 	}
 	chain input {
 		type filter hook input priority filter - 20; policy drop;
@@ -484,6 +487,8 @@ nft_hold_good='table inet tsmhold {
 		iifname "tailscale0" accept
 		udp sport 67 udp dport 68 accept
 		udp sport 547 udp dport 546 accept
+		meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+		ip6 saddr fe80::/10 meta l4proto ipv6-icmp icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
 	}
 }'
 rc=0; printf '%s\n' "$nft_hold_good" | tsm_nft_hold_valid || rc=$?
@@ -492,7 +497,7 @@ rc=0; printf '%s\n' "${nft_hold_good//priority filter - 20/priority -20}" | tsm_
 check "第八轮 hold -y 形态 priority -20 可复用" 0 "$rc"
 rc=0; printf '%s\n' "${nft_hold_good//priority filter - 20/priority filter - 10}" | tsm_nft_hold_valid || rc=$?
 check "第八轮 hold priority 异常拒绝复用" 1 "$rc"
-nft_hold_canonical=${nft_hold_good/udp sport 547 udp dport 546 accept/$'icmpv6 type packet-too-big accept\n\t\tip6 saddr fe80::/10 icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept'}
+nft_hold_canonical=${nft_hold_good//meta l4proto ipv6-icmp icmpv6/icmpv6}
 rc=0; printf '%s\n' "$nft_hold_canonical" | tsm_nft_hold_valid || rc=$?
 check "nft hold 接受内核省略冗余协议条件的输出" 0 "$rc"
 rc=0; printf '%s\n' "${nft_hold_canonical/nd-router-advert/echo-request}" | tsm_nft_hold_valid || rc=$?
@@ -626,7 +631,7 @@ if [[ $* == *"-j"* ]]; then
     cat "$FAKE_NFT_JSON_FILE"
   else
     cat <<'JSON'
-{"nftables":[{"metainfo":{"version":"1.0.9","release_name":"fake","json_schema_version":1}},{"table":{"family":"inet","name":"tsm","handle":1}},{"chain":{"family":"inet","table":"tsm","name":"input","handle":1,"type":"filter","hook":"input","prio":-10,"policy":"drop"}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":2,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"lo"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":3,"expr":[{"match":{"op":"==","left":{"ct":{"key":"state"}},"right":{"set":["established","related"]}}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":4,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"tailscale0"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":5,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"sport"}},"right":67}},{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"dport"}},"right":68}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":6,"expr":[{"match":{"op":"==","left":{"meta":{"key":"l4proto"}},"right":"ipv6-icmp"}},{"match":{"op":"==","left":{"payload":{"protocol":"icmpv6","field":"type"}},"right":{"set":["destination-unreachable","packet-too-big"]}}},{"accept":null}]}},{"chain":{"family":"inet","table":"tsm","name":"forward","handle":2,"type":"filter","hook":"forward","prio":-10,"policy":"accept"}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":7,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"lo"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":8,"expr":[{"match":{"op":"==","left":{"ct":{"key":"state"}},"right":{"set":["established","related"]}}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":9,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"tailscale0"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":10,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"docker0"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":11,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"br-*"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":12,"expr":[{"drop":null}]}}]}
+{"nftables":[{"metainfo":{"version":"1.0.9","release_name":"fake","json_schema_version":1}},{"table":{"family":"inet","name":"tsm","handle":1}},{"chain":{"family":"inet","table":"tsm","name":"input","handle":1,"type":"filter","hook":"input","prio":-10,"policy":"drop"}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":2,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"lo"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":3,"expr":[{"match":{"op":"==","left":{"ct":{"key":"state"}},"right":{"set":["established","related"]}}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":4,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"tailscale0"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":5,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"sport"}},"right":67}},{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"dport"}},"right":68}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":60,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"sport"}},"right":547}},{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"dport"}},"right":546}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":6,"expr":[{"match":{"op":"==","left":{"meta":{"key":"l4proto"}},"right":"ipv6-icmp"}},{"match":{"op":"==","left":{"payload":{"protocol":"icmpv6","field":"type"}},"right":{"set":["destination-unreachable","packet-too-big","time-exceeded","parameter-problem"]}}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":61,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ip6","field":"saddr"}},"right":{"prefix":{"addr":"fe80::","len":10}}}},{"match":{"op":"==","left":{"meta":{"key":"l4proto"}},"right":"ipv6-icmp"}},{"match":{"op":"==","left":{"payload":{"protocol":"icmpv6","field":"type"}},"right":{"set":["nd-router-advert","nd-neighbor-solicit","nd-neighbor-advert"]}}},{"accept":null}]}},{"chain":{"family":"inet","table":"tsm","name":"forward","handle":2,"type":"filter","hook":"forward","prio":-10,"policy":"accept"}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":7,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"lo"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":8,"expr":[{"match":{"op":"==","left":{"ct":{"key":"state"}},"right":{"set":["established","related"]}}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":9,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"tailscale0"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":10,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"docker0"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":11,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"br-0123456789ab"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":12,"expr":[{"drop":null}]}}]}
 JSON
   fi
 else
@@ -1054,7 +1059,7 @@ tsm_ipv6_enabled() { [[ -e /proc/net/if_inet6 ]]; }
 # --- 第十轮 2/3/低危：nft JSON 第二数据源、goto 贯通、save 参数 ---
 # 合法 nft 文本（真实渲染 priority filter - 10）与 JSON 一致
 nft_legit_text=$(printf '%s\n' "${nft_expanded//priority -10/priority filter - 10}")
-nft_legit_json='{"nftables":[{"table":{"family":"inet","name":"tsm","handle":1}},{"chain":{"family":"inet","table":"tsm","name":"input","handle":1,"type":"filter","hook":"input","prio":-10,"policy":"drop"}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":2,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"lo"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":3,"expr":[{"match":{"op":"==","left":{"ct":{"key":"state"}},"right":{"set":["established","related"]}}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":4,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"tailscale0"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":5,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"sport"}},"right":67}},{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"dport"}},"right":68}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":6,"expr":[{"match":{"op":"==","left":{"meta":{"key":"l4proto"}},"right":"ipv6-icmp"}},{"match":{"op":"==","left":{"payload":{"protocol":"icmpv6","field":"type"}},"right":{"set":["destination-unreachable","packet-too-big"]}}},{"accept":null}]}},{"chain":{"family":"inet","table":"tsm","name":"forward","handle":2,"type":"filter","hook":"forward","prio":-10,"policy":"accept"}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":7,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"lo"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":8,"expr":[{"match":{"op":"==","left":{"ct":{"key":"state"}},"right":{"set":["established","related"]}}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":9,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"tailscale0"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":10,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"docker0"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":11,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"br-*"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":12,"expr":[{"drop":null}]}}]}'
+nft_legit_json='{"nftables":[{"table":{"family":"inet","name":"tsm","handle":1}},{"chain":{"family":"inet","table":"tsm","name":"input","handle":1,"type":"filter","hook":"input","prio":-10,"policy":"drop"}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":2,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"lo"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":3,"expr":[{"match":{"op":"==","left":{"ct":{"key":"state"}},"right":{"set":["established","related"]}}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":4,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"tailscale0"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":5,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"sport"}},"right":67}},{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"dport"}},"right":68}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":60,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"sport"}},"right":547}},{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"dport"}},"right":546}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":6,"expr":[{"match":{"op":"==","left":{"meta":{"key":"l4proto"}},"right":"ipv6-icmp"}},{"match":{"op":"==","left":{"payload":{"protocol":"icmpv6","field":"type"}},"right":{"set":["destination-unreachable","packet-too-big","time-exceeded","parameter-problem"]}}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"input","handle":61,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ip6","field":"saddr"}},"right":{"prefix":{"addr":"fe80::","len":10}}}},{"match":{"op":"==","left":{"meta":{"key":"l4proto"}},"right":"ipv6-icmp"}},{"match":{"op":"==","left":{"payload":{"protocol":"icmpv6","field":"type"}},"right":{"set":["nd-router-advert","nd-neighbor-solicit","nd-neighbor-advert"]}}},{"accept":null}]}},{"chain":{"family":"inet","table":"tsm","name":"forward","handle":2,"type":"filter","hook":"forward","prio":-10,"policy":"accept"}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":7,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"lo"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":8,"expr":[{"match":{"op":"==","left":{"ct":{"key":"state"}},"right":{"set":["established","related"]}}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":9,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"tailscale0"}},{"accept":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":10,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"docker0"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":11,"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"br-0123456789ab"}},{"return":null}]}},{"rule":{"family":"inet","table":"tsm","chain":"forward","handle":12,"expr":[{"drop":null}]}}]}'
 rc=0; _tsm_nft_json_crosscheck "$nft_legit_text" "$nft_legit_json" >/dev/null || rc=$?
 check "第十轮2 nft 合法文本 JSON 一致" 0 "$rc"
 nft_state_in_json=$(printf '%s' "$nft_legit_json" | python3 -c '
@@ -1144,11 +1149,20 @@ nft_forged_text='table inet dummy {
 table inet tsm {
 	chain input {
 		type filter hook input priority filter - 10; policy drop;
+		iifname "lo" accept
+		ct state established,related accept
 		iifname "tailscale0" accept
+		udp sport 67 udp dport 68 accept
+		udp sport 547 udp dport 546 accept
+		meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+		ip6 saddr fe80::/10 meta l4proto ipv6-icmp icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
 	}
 	chain forward {
 		type filter hook forward priority filter - 10; policy accept;
+		iifname "lo" return
+		ct state established,related return
 		iifname "tailscale0" accept
+		iifname "docker0" return
 		drop
 	}
 }
@@ -3514,6 +3528,10 @@ case $1 in
       exit 1
     fi
     rm -f "$dir/$2.rules" ;;
+  -N)
+    # 真 iptables -N：链不存在创建、已存在失败
+    [[ -f $dir/$2.rules ]] && exit 1
+    : >"$dir/$2.rules" ;;
   -P) : ;;
   *) exit 9 ;;
 esac

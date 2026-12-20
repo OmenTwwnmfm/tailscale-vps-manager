@@ -1,5 +1,431 @@
 # Changelog
 
+## 未发布
+
+### TVM 维护者签名公钥
+
+- 登记 TVM 专用 Ed25519 公钥 `docs/maintainer-signing.pub` 与 Git 验签文件 `docs/maintainer-allowed-signers`，SHA256 指纹见 `docs/维护者签名.md`；私钥仅保存在维护者本机，不进入仓库或发布附件。
+- 同步中英文 README、安全说明与维护者签名文档。公钥登记不代表 GitHub Signing Key 注册、双渠道公布或离线备份已完成；切换点仍为空、签名自更新仍未启用。
+
+### 白名单文法改造（取代逐形态枚举修复）
+
+维护者拍板改策略：tunnel/ingress YAML 解析改**白名单文法**——只接受 tvm 生成形态 + Cloudflare 官方文档标准形态，识别不了的一律 fail-closed 拒绝并指出行号和改法，不再逐形态枚举修复 exotic YAML。子命令接口不变。
+
+- **文法**：纯文本 UTF-8/LF、无 tab/控制字符/BOM，注释/空行允许；顶层键列 0 一行一个无重复、大小写精确，只允许 `tunnel`/`credentials-file`（平标量或同行简单引号）、`ingress`、`originRequest`、`warp-routing`（恰 `enabled: true/false`），未知顶层键（含 `logfile`/`url`/`token` 等 cloudflared 合法键）拒绝；ingress 条目 2 空格 `- hostname:` 起项、字段 4 空格 `service`（必填）/`path`/`originRequest` 无重复、末项恰 catch-all `- service: http_status:404`，同 hostname+path 重复拒绝、同 hostname 不同 path 允许；originRequest（顶层 2 空格/条目内 6 空格）只允许官方平标量子键 connectTimeout/tlsTimeout/tcpKeepAlive/noHappyEyeballs/keepAliveConnections/keepAliveTimeout/httpHostHeader/originServerName/matchSNItoHost/caPool/noTLSVerify/disableChunkedEncoding/bastionMode/proxyAddress/proxyPort/proxyType/http2Origin，`access`/`ipRules` 嵌套不在白名单；值只许无空格平标量或同行闭合简单引号（无反斜杠转义/单引号双写），冒号后恰一空格、行尾无空格；flow `{}`/`[]`、锚点/别名/标签、合并键 `<<`、显式键 `?`、block scalar、引号键/转义、重复键、tab、未知键、多行标量、缩进不一致、文档标记/多文档、尾随垃圾一律拒绝（行号+改法，如「第 N 行：不支持 flow 写法，请改成一行一项的 `- hostname:` / `service:` 形式」）。
+- **全门口径**：分类器/no_public/危险门/unsupported/面板交叉/add/remove/状态审计（及 ingress-list）一致拒绝，拒绝不改文件。只限 tvm 自动改/审计口径，cloudflared 本身不受影响；保留白名单外形态时手动改 ingress，或按行号提示手动转换成标准形态（展开 flow/锚点/合并键、block 改同行平标量、引号键改裸键、未知顶层键删去/移走、缩进统一、末尾补 catch-all）。白名单内 `path`/`originRequest`/同域名不同 path 由 add/remove 无损保留（此前 unsupported 拒绝，现可改写；「无损」限定路由语义，不保留 ingress 段内注释、顶层块顺序规范化）；管理路由硬拦截与模式拦截（面板/SSH/Vaultwarden、`proxyType: socks`、`bastionMode: true`、warp enabled、bastion/socks-proxy service）不变。既有 exotic 形态检测保留作纵深（管理路由提取/模式判定），白名单解析器在入口统一拒绝，不留白名单外被任一门放行的路径。面板（1Panel）配置扫描不在本次范围，保持既有口径。
+- **审计修复（白名单 M1）**：官方 Origin parameters 平标量子键 `matchSNItoHost` 此前缺失误拒，现纳入布尔集（顶层/条目内 `true`/`false` 平标量干净，引号/`yes`/`True` 仍拒绝），子键清单 16→17 键（官方平标量 16 键 + `bastionMode`；逐键核对官方 Origin parameters 页无其它缺失，`access`/`ipRules` 嵌套保持排除）。
+- **审计修复（白名单 M2）**：`tunnel status` report 此前对白名单内管理路由假干净（如面板端口、SSH 端口路由标 `[正常]` rc=0）；现逐条路由并入管理面判定（面板/SSH 实际端口、管理域名 token，与危险门 `tsm_cf_ingress_blocked` 同口径，含无 hostname 条目），命中标 `[警告]`（ssh.socket 未核实类标 `[未核实]`）且 rc 非零，普通公开路由仍 `[正常]`。管理域名 token 判定移至 tunnel.sh 单一口径，setup.sh 转调。
+- **已知边界（白名单审计低危，不扩范围）**：`service` 值只做形态/管理面判定，不校验 scheme 语义合法性（如未知 scheme 的本地 service 仍按路由展示，cloudflared 自身校验为准）；配置仅 `tunnel`/`credentials-file` 无 ingress 段时 report 报 `[无法判定]` rc 非零（无路由可核实，不报干净），add 可追加 ingress 段。
+- 测试：新增 `tests/test-whitelist.sh`；既有测试中与新口径冲突的期望（exotic 形态曾期望干净可核实、path/originRequest 曾期望 unsupported 拒绝等）更新为白名单口径，逐文件计数见提交记录；check.sh 登记与文件数下限对齐。README 中英、docs/安全与影响说明同步。真机未验（stub fixture）。
+
+### 审计修复（第六十轮）
+
+第 59 轮复审 0 高 2 中（中间列头形藏匿、独立闭合行误杀；`tests/test-round60.sh` 回归，祖先帧栈与闭合行惰性处理修复，check.sh 登记 41 文件）。明细见 README 第六十轮条目与 docs/安全与影响说明第六十轮同步。子命令接口不变。真机未验（stub fixture）。
+
+### 审计修复（第五十九轮）
+
+第 58 轮复审 0 高 2 中，同根于 block 武装上下文判定（先写 `tests/test-round59.sh` 回归，基线 420 ok / 531 FAIL 确认红，修复中对齐 3 形态既有口径：显式键子树无法判定、列 0 裸头 unsupported 非生成器形态、seqkey 兄弟列中间头）。子命令接口不变。
+
+- **M-1 裸头与 prev-key 同列合法形态误杀**：`note:` 换行同列 `|`（内容 `proxyType: socks`）三份 bk_parse 拷贝裸头守卫 `ind <= BK_PREV_KEY` 过严不武装，内容泄漏误报四门拒绝。变体整类：`|1`/`|2` 同列、seqkey 空值后同列 `|2`、`-` 独占后同列 `|2`、锚点/标签独占行后同列、条目 origin 同列、originRequest 值本身列 0 同列（unsupported 按非生成器顶层形态拒绝、其余门干净）、顶层非 origin 同列未闭合引号。修法：守卫改 `ind < BK_PREV_KEY`（三份 bk_parse 同步逐字一致，去缩进比对全等），扫描器顶层/条目 origin 同列裸头准入子树、top_keys 裸头/冒号头作上一空值键值节点（wanted 键 pending 同计存在，`url:` 同列裸头不藏匿）；同列武装后真兄弟键/中间列键/合并键/管理路由仍检出（内容自动缩进>父列、显式数字定列）。
+- **M-2 非空标量后更深缩进头形假干净+add 可写**：originRequest 内 `note: foo` 后更深缩进 `my note: |`（平键/空格键/点键/引号键/冒号键/seqkey/`-` 头/`- &a` 头/`- -` 头/裸头/冒号头同类）内容 `proxyType: socks` 此前四门全干净、add rc=0 写入，PyYAML 非法（mapping values not allowed）。修法：三份 bk_parse 同步上下文状态机（prev-kind + ctx kind/col/dash，扫描器顶层/条目 origin 两处保存恢复、整文件剥离/top_keys 整行推进含引号/flow 开启行）——非空 plain/引号标量、flow 闭合、别名、序列非空项、seqkey 非空、裸标量节点、block 头之后更深于合法兄弟列的键头/dash 头不武装，内容保持可见，整文件剥离另打 `block-context` 标记进分类器无法判定，四门同拒绝、add 文件不变（条目字段层/顶层非 origin 同口径）。合法同形不误杀：兄弟同列键头、空值键下嵌套、序列兄弟 dash/seqkey 头、seqkey 兄弟键、plain/引号/flow 多行续行后兄弟头（引号内头形字样不武装不标记）、flow 闭合后兄弟头、dedent 头、同列序列值后顶层键头。联动 A15：plain 续行伪空值键（非空标量后更深空值键形/seqkey 空值/`-` 独占）不置 prev，其后同列裸头不武装，M-1 放宽不转假干净。低危顺手：双锚点/双标签（`&a &b` 独占行、值、键/头前缀）prev 收紧且上下文毒化后续头形不武装，单锚点+单标签两序合法不误杀。面板扫描口径不变（非生成器形态整文件不采信）。
+- 测试：新增 `tests/test-round59.sh`（951 ok / 0 FAIL），check.sh 登记下限 850 与文件数下限 39→40，round46–58 文件数钉对齐 40。受影响文件逐个运行全绿（round46 144、round47 391、round48 320、round49 396、round50 263、round51 415、round52 901、round53 744、round54 557、round55 553、round56 589、round57 478、round58 915、round59 951、config-parse 1076/2 skip、cli-smoke 52，均 0 FAIL；不跑全量 check.sh，协调者收敛前统一跑）；ShellCheck 0.10.0 分块 rc=0（tunnel、round59+check.sh、round46–49、round50–58、config-parse+cli-smoke、入口、其余 lib，CI 参数）。README 中英、docs/安全与影响说明同步。真机未验（stub fixture）。
+
+### 审计修复（第五十八轮）
+
+第 57 轮复审 0 高 1 中，为误杀同根残余（藏匿面无命中；先写 `tests/test-round58.sh` 回归，基线 444 ok / 464 FAIL 确认红，修复中补 1 形态）。子命令接口不变，藏匿面不削弱。
+
+- **M-1 origin 扫描器 block 武装文法落后 bk_parse**：整文件剥离/top_keys 已认裸头/序列项键/-头/引号键，但 ingress 扫描器 origin 子树武装只认 alnum 键+block 值或裸/-头且父缩进=该行缩进，内容模式字样泄漏进 origin 段集误报 socks-proxy，四门拒绝、add 拒绝。误杀形整类：裸头（`note:` 换行缩进 `|`、|2/|1 显式数字相对父键、条目内、裸头前注释/空行、`&a |`、`note: &a` 后裸头、`-` 独占行后裸头）、序列项键头（`- note: |`、条目 origin/tls 下、`- note: &a |`、`- &a note: |`）、`- &a |`/`- - |`、键形（`"my note": |`、`my.note: |`、`my note: |` 带 unclassified、`a:b: |`）。修法：扫描器 origin 武装改用与 bk_parse 等价头识别（顶层与条目 origin 两处同改）——父缩进=键列（序列项键列含 dash 前缀、-头取 dash 列、双 dash 取末 dash 列、裸头取 prev-key 父列）、显式数字定内容缩进=父+数字、prev-key 跟踪（空值键/-独占行置父列，注释/空行/锚点标签独占行不清除，非空值行清除，无父裸头不武装保持可见 fail-closed），键形认引号空格/点/空格/冒号/flow 指示符中段平键，锚点/标签前缀与 chomping 同认；整文件剥离与 top_keys 两份 bk_parse 同步同文法（-独占行父列、空格/冒号键武装、空值带注释/空格保持 prev），top_keys parse_kv 平键同口径，顶层 `my note:`/`a:b:`/`my.note:` 不再 unclassified。全仓 grep 其它 block 武装点：tunnel 侧仅此三处 bk_parse + 扫描器 origin 两处，已同文法；setup 改写门/config 回读只看列 0 行不武装；面板扫描不做同等对齐：裸头/点键/空格键/冒号键/双 dash/序列空格键等非生成器形态仍按既有口径整文件不采信（fail-closed，端口不作 known），序列项键/-头/-锚点头既有武装保持。防藏匿保持：假头（`|x`/`|0`/`|10`/`|-foo`/`>+-`）后真模式键、缩进边界真键（与父同缩进/介于父与内容缩进之间，含序列项键兄弟列）、block 后真模式键/合并键/管理路由、prev-key 跨非空值误武装、flow 内非法头四门同拒绝、add 文件不变。防误杀矩阵：内容模式字样（proxyType/bastionMode/合并/hostname/未闭合引号）× 全部头形（键值/裸头/序列项键/-头/双 dash/引号键/点键/空格键/冒号键/锚点标签前缀/显式数字/chomping）× 位置（顶层 origin/条目 origin/tls 嵌套）干净，条目 origin 仅 unsupported 按既有 originRequest 字段口径拒绝，顶层 origin 新头形 + 公开路由 add 可行且内容保留。
+- 测试：新增 `tests/test-round58.sh`（915 ok / 0 FAIL），check.sh 登记下限 800 与文件数下限 38→39，round46–57 文件数钉对齐 39。受影响文件逐个运行全绿（round46 144、round47 391、round48 320、round49 396、round50 263、round51 415、round52 901、round53 744、round54 557、round55 553、round56 589、round57 478、round58 915、config-parse 1076/2 skip、cli-smoke 52，均 0 FAIL；不跑全量 check.sh，协调者收敛前统一跑）；ShellCheck 0.10.0 分块 rc=0（tunnel+setup、round58+check.sh、round46–49、round50–57、config-parse+cli-smoke、入口、其余 lib，CI 参数）。README 中英、docs/安全与影响说明同步。真机未验（stub fixture）。
+
+### 审计修复（第五十七轮）
+
+第 56 轮复审 0 高 1 中，为第 56 轮整段剥离引入的误杀回归（先写 `tests/test-round57.sh` 回归，基线 307 ok / 152 FAIL 确认红，再修复；修复中补 3 形态）。子命令接口不变，藏匿面不削弱。
+
+- **M-1′ block scalar 内容未闭合引号误杀**：originRequest 内 `note: |` 内容行 `key: "unclosed` 此前 keys=[unclassified] 四门拒绝、add 拒绝（顶层 note、单引号未闭合、折叠 `>`、显式缩进 `|2`、内容行 `- key: "unclosed`/`{key: "unclosed`、日志式两行、先配对后未闭合整类同；条目内变体仅 unsupported 按既有额外字段口径拒绝）。根源整段剥离与 top_keys 状态化扫描无 block scalar 感知，内容行冒号+空白置 scalar_start、引号误开永不闭合，顶层行 cont_armed 误报无法归类。修法：剥离/扫描识别 block scalar 头（`|`/`>` 及 chomping `+/-`、显式缩进数字两序、注释尾随、锚点/标签（含 verbatim）前缀、引号键/锚点键/序列项键/裸头/显式冒号行）并按精确内容缩进跳过内容行——显式数字定内容缩进=父缩进+数字，自动形态由首非空内容行（含内容内 `#` 行）定，内容行不参与引号/注释/flow 状态；缩进不足（与父键同缩进或介于父与内容缩进之间）的行是真键/非法行，结束 block 正常判定不藏匿，dedent 注释行同结束。消费点逐个核对：整文件 `_tsm_tunnel_strip_comments`（分类器 whole/tab 检查）与 top_keys `strip_comment` 内容行整行空白化；扫描器段集（分类器 body/模式键 origin/hostname 计数）block 内容已由扫描器剔除，剥离改 segment 口径不再二次按缩进空白化，避免内容剔除后的中间缩进真模式键/下一段 origin 行被误当首内容行藏匿；扫描器主循环 origin/top-origin block 跳过同步精确内容缩进（`block_scalar_digit`），其 strip_comments/balance/split_top 只处理 flow/值片段，flow 内非法 block 头（`{note: |, proxyType: socks}`）不武装、保持可见 fail-closed，不加 block 跳过；setup 面板扫描已有 block 跳过，同步精确内容缩进、序列项键父缩进取键列、序列裸头武装，server 段 block 值既有作废口径不变，面板 flow 切段内 block 头既有作废；setup 改写门顶层扫描只看列 0 行、内容行缩进续行不误判，config 回读同，add 保留顶层/origin block 内容原样写入新路由。防反向藏匿保持：block 内容 `key: "literal` 后接 flow `tls: {note: "a # b", proxyType: socks}` 及 bastion/ingress 9999 变体、block 结束后真模式键/管理路由/合并键、跨段 entry origin 模式键仍检出；假头（`|x`/`|2x`/`|-foo`/`|0`/`|10`/`>+-`/锚点假头）后模式键、缩进不足真键、flow 内非法头四门同拒绝。防误杀对照：配对引号/撇号/行首未闭合引号、模式/合并/hostname 字样、空行/`#` 行/括号/缩进变化内容均干净，正常 note block scalar + 公开路由 add 可行。
+- 测试：新增 `tests/test-round57.sh`（478 ok / 0 FAIL），check.sh 登记下限 420 与文件数下限 37→38，round46–56 文件数钉对齐 38。受影响文件逐个运行全绿（round46 144、round47 391、round48 320、round49 396、round50 263、round51 415、round52 901、round53 744、round54 557、round55 553、round56 589、round57 478、config-parse 1076/2 skip、cli-smoke 52，均 0 FAIL；不跑全量 check.sh，协调者收敛前统一跑）；ShellCheck 0.10.0 分块 rc=0（tunnel+setup、round57+check.sh、round46–49、round50–56、config-parse+cli-smoke、入口、其余 lib，CI 参数）。README 中英、docs/安全与影响说明同步。真机未验（stub fixture）。
+
+### 审计修复（第五十六轮）
+
+第 55 轮复审 0 高 3 中，同属注释/引号状态机整类（先写 `tests/test-round56.sh` 回归，基线 397 ok / 192 FAIL 确认红，再逐项修复）。子命令接口不变，证据链只加强不削弱。
+
+- **M-1 跨行引号闭合行 `#` 吞模式键**：originRequest 块式子树子键 flow `tls: {note: "a` 换行 ` # b", proxyType: socks}` 此前四门假干净（bastionMode/单引号跨行/caPool/任意嵌套/直属、flow 根同形）。根源模式键检测逐行剥注释每行重置引号状态，闭合行空格+`#` 整行当注释删。修法口径选整段剥离：`_tsm_tunnel_strip_comments` 改对 origin body/分类器段集/hostname 计数整段做引号感知剥离（引号/flow 深度/scalar_start 跨行保持），模式检测不再跳 `#` 开头行、分类器/计数不再预删 `#` 行，扫描器跨行 flow 续行改整段 balance 判深度。闭合行后模式键/合并键/转义键/显式键/引号键、模式键在闭合行前/同行、顶层/条目/flow 条目/ingress flow/flow 根整类四门同拒绝、add 文件不变；正常跨行引号 note 含 `#` 与模式字样但无真模式键、block scalar 内字样仍干净不误杀，顶层跨行 flow/引号值续行不再误判无法归类。
+- **M-2 注释-only 值误杀残余**：`ingress: # routes` 此前判段值形态无法判定、条目 `- # route` 换行 service 判条目形态。修法：ingress 段值与条目 item_content 注释-only 按空处理，与 `originRequest: # c` 同口径（引号内 `#` 不剥、锚点+注释仍判段值形态）。顶层各键（tunnel/credentials-file/warp-routing/originRequest）、条目 `-` 后、条目字段值后、flow 内逗号后注释行整类干净可核实；防漏对照：`ingress: # c`/`- # route` 后管理路由面板命中、warp-routing/url 注释后缩进真值、flow 逗号注释后 proxyType 仍检出拒绝。
+- **M-3 平标量中段指示符误开引号误杀**：`note: a- "b # , proxyType: socks` 此前误报 socks-proxy（`a{ "b`/`a[ "b`/`a, "b`/`a? "b`/`hello - "x`/`a-"b`/`a:"b`/`?foo`/`-foo` 变体、条目 note 误报合并键同）。根源三处剥离状态机（扫描器 strip_comments、整段 `_tsm_tunnel_strip_comments`、top_keys strip_comment）对任意位置 `- ? : , { [` 无条件置 scalar_start。修法：scalar_start 只在真标量起始位置置位——行首/空白后保持、flow 深度内 `{/[,` 后、键值分隔冒号后（冒号后空白/行尾、flow 内后接 `,}]`、前一显著 token 为闭引号/`}/]` 的 JSON 式）、序列/显式指示符（`-`/`?` 在起始位置且后接空白/行尾，flow 内 `?` 粘连显式键同）、锚点/标签前缀后；块式深度 0 时 `{/[,` 是平标量字面不打开 flow。同族 split_top/balance/strip_quoted/flow 尾随/partial 与 setup 面板 flow 切段、改写门顶层值扫描同口径。防反向藏匿：真起始引号内 `#` 仍不剥、注释内 token 仍不命中、引号反转/平标量中段引号后真 url/token/模式键保持拒绝。
+- **低危顺手**：originRequest flow 闭合+注释后缩进 garbage 尾随（顶层/条目/子树子键 flow，含跨行闭合）fail-closed 打标记四门同拒绝；flow 闭合后正常下一键、平标量续行、block scalar 内容不误杀。不扩其它范围。
+- 测试：新增 `tests/test-round56.sh`（589 ok / 0 FAIL），check.sh 登记下限 500 与文件数下限 36→37，round46–55 文件数钉对齐 37。受影响文件逐个运行全绿（round46 144、round47 391、round48 320、round49 396、round50 263、round51 415、round52 901、round53 744、round54 557、round55 553、round56 589、config-parse 1076/2 skip、cli-smoke 52，均 0 FAIL；不跑全量 check.sh，协调者收敛前统一跑）；ShellCheck 0.10.0 分块 rc=0（tunnel+setup、round56+check.sh、round46–49、round50–55，CI 参数）。README 中英、docs/安全与影响说明同步。真机未验（stub fixture）。
+
+### 审计修复（第五十五轮）
+
+第 54 轮复审 0 高 2 中，同根为跨行 flow 缓冲注释处理（先写 `tests/test-round55.sh` 回归，基线 371 ok / 182 FAIL 确认红，再逐项修复）。子命令接口不变，证据链只加强不削弱。
+
+- **M-1′′ 合并键注释形全门假干净**：`originRequest: {?<< # c` 换行 `: *a}`（defaults 锚点含 proxyType: socks）、`{? << # c`、`{? &b << # c`、`{?<<` 换行 `# c` 换行 `: *a}`、`{? # c` 换行 `<<: *a}` 此前危险门/面板假干净。根源 has_merge_key 注释剥离 `sub(/[[:space:]]#.*$/,"",t)` 作用于多行缓冲删掉首个注释后整段。修法口径：flow 缓冲先做引号感知逐行注释剥离（strip_comments，注释内容整行删、换行保留）再跑三检测——合并/显式分行/转义键 token 间注释（`?` 后、修饰后、修饰间、键后、`<<` 后、冒号前独立行、值前、闭合括号前）× 注释形态（`#` 后无空格/制表符、CRLF 注释行、注释内含引号/括号/冒号字样）× 位置（顶层 origin/嵌套 tls/第二字段/块式子树 tls/条目内/flow 条目/flow 根）整类四门同拒绝、add 文件不变。
+- **M-2′′ 显式键分行注释形**：`originRequest: {? # c` 换行 `proxyType` 换行 `: socks}` 及 `? &b # c`/`? !mytag # c`/修饰间注释、bastionMode/普通字段 connectTimeout、转义键 `{? "proxy\u0054ype" # c` 换行 `: socks}`、第二字段/嵌套版同漏。flow_explicit_split/flow_escaped_key 同先剥注释再判，整段无法判定四门同拒绝。值前注释同根：`originRequest: # c` 值在续行（flow/块式/别名，顶层与条目）注释-only 值按空值开启子树，`tls: # c` 换行裸 flow 节点任意层级查间接形态，不再假干净。
+- **同根影响面**：grep 全仓 flow 缓冲消费点逐个同口径——split_top/balance/flow_entry/flow_array/flow_root/flow_trailing_garbage 先剥注释（注释内括号/逗号/引号不计数不切段，闭合后注释行之后的垃圾仍判尾随）；分类器段集/hostname 计数/模式键（proxyType/bastionMode）/顶层键扫描的行式 sed/sub 注释剥离改引号感知（note 引号值 `"a # b"` 后跟 proxyType: socks/bastionMode/url 此前截断藏匿假干净，现检出；引号 hostname/service 含 `#` 不再误报引号未闭合）。其余剥离点不受影响并注明：clean_value 引号值先行、只剥平标量行尾注释；setup 面板值分类引号值锚定校验、平标量 ` #` 剥离与 YAML 注释口径一致；ingress 生成器形态检查只认同行闭合 flow、其余形态本就拒绝改写。
+- **防误杀**：note 值内 `"a # b"`/`'a # b'`、hostname/service 引号值含 `#`、平标量 URL fragment（`/#frag`、`path#frag`）、正常跨行 origin 子树带行尾注释（`connectTimeout: 30s # 超时` 块式/flow/嵌套 tls）、注释内 `proxyType: socks` 字样、平标量撇号加注释，均干净可核实不打无法判定、不误报模式。
+- **低危顺手**：块式子树 `&b ? <<:`/`!tag ? <<:`、顶层 `&b ? originRequest:`/`!tag ? originRequest:`/`&b ? <<:` 等修饰+`?` 非法形（YAML 本不可解析）fail-closed 打标记四门同拒绝。值截断过拒类（`" socks"` 等）是 fail-closed 方向，不改。
+- 测试：新增 `tests/test-round55.sh`（553 ok / 0 FAIL），check.sh 登记下限 500 与文件数下限 35→36，round46–54 文件数钉对齐 36。受影响文件逐个运行全绿（round46 144、round47 391、round48 320、round49 396、round50 263、round51 415、round52 901、round53 744、round54 557、round55 553、config-parse 1076/2 skip、cli-smoke 52，均 0 FAIL；不跑全量 check.sh，协调者收敛前统一跑）；ShellCheck 0.10.0 分块 rc=0（tunnel、round55+check.sh、round46–49、round50–54，CI 参数）。README 中英、docs/安全与影响说明同步。真机未验（stub fixture）。
+
+### 审计修复（第五十四轮）
+
+第 53 轮复审 0 高 3 中（先写 `tests/test-round54.sh` 回归，基线 344 ok / 209 FAIL 确认红，其中跨行 ingress flow 正向 2 断言对齐既有改写门拒绝口径、bastionMode 单引号双写 1 形态对齐既有非 false 即模式存在口径，再逐项修复）。子命令接口不变，证据链只加强不削弱。
+
+- **M-1′ 合并键显式键粘连 `?<<:` 漏检**：`originRequest: {?<<: *a}`（defaults 锚点含 proxyType: socks）、`?<< :`、条目内同形、分行 `{?<<` 换行 `: *a}`、嵌套 flow、ingress flow 条目 origin、flow 根 `{?<<: *a, ingress: [...]}` 此前四门假干净。has_merge_key 修饰组改为 `?` 后空白可选（锚点/标签后仍须空白，`?&b <<:`/`&b ?<<:` 同认），flow 根显式键前缀剥离同步粘连口径（`?originRequest:` 正确分类、模式键检出），分类器合并键/转义键正则同步，origin 块式子树 `?<<:`/`?proxyType:` 粘连行 fail-closed 整段无法判定；四门同拒绝、add 文件不变。值内 `?<<` 字面不误伤（引号 hostname/service/note、URL query 平标量经 strip_quoted/段首锚定仍可核实），普通标量 `?` 开头值、`?hostname`/`?service` flow 条目正确解析、`?path` unsupported 拒绝口径不变。
+- **M-2′ origin flow 显式键分行带修饰漏检**：`originRequest: {? &b proxyType` 换行 `: socks}` 危险门/面板假干净，`? !tag`、`? &b !tag`、`? !tag &b`（verbatim 标签同）× proxyType/bastionMode/普通字段、键后注释 `? proxyType # 注释` 换行 `: socks`、顶层/flow 根/条目 origin 子树同漏。flow_explicit_split 修饰循环与 flow_escaped_key 同口径（锚点/标签任意组合顺序）+ 键后可选注释，整段打无法判定标记四门同拒绝；无 `?` 分行键（`{"proxyType"`/`{proxyType`/`{&b proxyType` 换行 `:`，YAML 本不可解析）顺手同挡。正常 origin 子树不误杀：同行显式/锚点键普通字段、跨行 flow 冒号同行值续行仍干净可核实。
+- **M-3′ proxyType 值转义字符串漏检**：`proxyType: "soc\u006bs"`（`\u0073ocks`/`\x`/`\U`、锚点/标签前缀、flow/块式/条目/flow 根同）全门假干净。口径：双引号值含反斜杠转义不做解码、fail-closed 按模式存在（socks-proxy）计，转义 direct 同拒绝并在此披露；单引号值按 `''` 双写解码后精确比较（`'socks'` 检出、`'soc''ks'`=soc'ks 不误杀，引号只剥外层不全删），键前修饰任意组合循环同认。正常值 `proxyType: ""`/`"direct"`/`'direct'`/平标量 direct/锚点 `"direct"` 不误杀，bastionMode 转义值保持已检出、非 false 值按模式存在既有口径不变。
+- **低危**：跨行 ingress flow 闭合尾随垃圾 `…}]garbage`（含空格形）此前危险/面板假干净，与第 53 轮 L-2 覆盖面声称有出入——ingress flow 数组/条目 flow 跨行累积整段、闭合时查尾随垃圾打标记四门同拒绝，未闭合 EOF 同标记，尾随注释与正常跨行闭合不误杀（跨行 ingress flow 改写不支持为既有顶层键形态门口径不变）。flow 内 `&b ? proxyType:` 等 YAML 非法形态 origin 相关顺手 fail-closed。他段普通值非法锚点（如 `note: &b.x foo`，不进 origin/ingress 判定）已判定低危不修、口径在此注明，不扩范围；其余 YAML 非法形态假干净若不在 origin/ingress 相关位置仍定低。
+- 测试：新增 `tests/test-round54.sh`（557 ok / 0 FAIL），check.sh 登记下限 500 与文件数下限 34→35，round46–53 文件数钉对齐 35。受影响文件逐个运行全绿（round46 144、round47 391、round48 320、round49 396、round50 263、round51 415、round52 901、round53 744、round54 557、config-parse 1076/2 skip、cli-smoke 52，均 0 FAIL；不跑全量，协调者收敛前统一跑）；ShellCheck 0.10.0 分块 rc=0（tunnel、round54+check.sh、round46–49、round50–53，CI 参数）。README 中英、docs/安全与影响说明同步。
+
+### 审计修复（第五十三轮）
+
+第 52 轮复审 0 高 2 中 2 低（先写 `tests/test-round53.sh` 回归，基线 380 ok / 364 FAIL 确认红，再逐项修复）。子命令接口不变，证据链只加强不削弱。
+
+- **M-1 flow 条目显式键整类漏检**：flow_entry 剥 `?` 显式键前缀（`?` 后空白可选，锚点/标签/显式修饰任意组合循环剥离）后再做合并/origin 分类——`{? originRequest : *a, ...}`、`{? << : *a, ...}`（ingress flow/flow 根同形）打标记分类器无法判定，no_public/危险门/unsupported/面板交叉四门同拒绝、add 文件不变；unsupported 字段扫描同步认显式键/锚点/标签前缀形态（显式 path/可见 originRequest 拒绝自动改写）。只剥段首，hostname/service 值含 `?`（URL query/引号）不误剥误杀，显式键 hostname/service 正常解析；flow 根显式键、块式条目显式键分行、flow 条目锚点/标签键对照形态保持已挡。
+- **M-2 origin 子树模式键显式键分行与转义键漏检**：proxyType/bastionMode 对称、顶层与条目内、块式与 flow 子树同口径 fail-closed——origin 子树内显式键行（`? proxyType` 换行 `: socks`/`*a`/空值，序列项 `- ? <<` 分行同）、转义引号键（`"proxy\u0054ype":`、`"bastion\u004dode":`、`\x` 转义，flow 子树/跨行 flow 续行同）整段打无法判定标记四门同拒绝；正常 origin 子树（proxyType 空/可见值、connectTimeout、引号值内模式字样——模式键检测收为段首锚定）不打标记不误报。对照已挡形（`? proxyType : *a` 同行、`"proxyType": *a`、`&x proxyType:` 空值跨行、转义 originRequest 键本身）保持。
+- **L-1 面板控制字符扩集**：字节预检扩到 C1 控制 U+0080–U+009F（含 NEL）、U+FFFE/U+FFFF、LS/PS（U+2028/U+2029，go-yaml 作行分隔、行式扫描口径不一致，fail-closed 拒绝并明说）、无效 UTF-8（`\xff`、裸续字节、overlong、代理区编码、超 U+10FFFF、截断序列）——出现即整文件作废+reason，多文件任一坏整集作废，known 为空常见端口 fail-closed 不关。od 字节流+awk 状态机纯字节口径（不依赖 locale/awk 多字节处理）；文件头/中间 BOM 合法不作废，正常中文/emoji/NBSP/U+FFFD/CRLF 不误杀，样本真实字节构造。
+- **L-2 非法锚点名形态假干净**：go-yaml 锚点名只许 `[A-Za-z0-9_-]`，含 `.`/`*`/非 ASCII 的 origin 相关形态（`originRequest: &b.x *a`、单独占值后接可见 proxyType 子树、子树 `&b.x <<: *a`/`&b.x proxyType:`、flow 条目/flow 根/顶层 `&b.x originRequest:` 键前缀）打标记分类器无法判定四门同拒绝，合法锚点 `&b`/`&my-anchor_1` 不误杀；origin 子树序列项显式合并 `- ? <<` 分行同标记，flow 根/ingress flow/flow 条目闭合后尾随垃圾（`{ingress: [...]}garbage`）同 fail-closed，尾随注释合法。
+- 测试：新增 `tests/test-round53.sh`（744 ok / 0 FAIL），check.sh 登记下限 680 与文件数下限 33→34，round46–52 文件数钉对齐 34。受影响文件逐个运行全绿（round46 144、round47 391、round48 320、round49 396、round50 263、round51 415、round52 901、round53 744、config-parse 1076/2 skip、cli-smoke 52，均 0 FAIL；不跑全量，协调者收敛前统一跑）；ShellCheck 0.10.0 分块 rc=0（setup+tunnel、round53+check.sh、round46–49、round50–52，CI 参数）。README 中英、docs/安全与影响说明同步。
+
+### 审计修复（第五十二轮）
+
+第 51 轮再审计 1 条中危 + 低危（先写 `tests/test-round52.sh` 回归，基线 429 ok / 474 FAIL 确认红，再逐项修复；正向顶层跨行闭合 flow 2 断言对齐既有改写门拒绝口径后删除）。子命令接口不变，证据链只加强不削弱。
+
+- **M originRequest 间接形态**：顶层/条目 originRequest 值为别名/锚点+别名/标签+别名（双前缀/verbatim 同认）、子树含 `<<:` 合并键（块式直属/嵌套/序列项/显式键、flow 任意嵌套、跨行 flow 续行合并）一律经 body 标记进分类器无法判定集，块/flow/flow 根/顶层/条目五处同口径，no_public/危险门/unsupported/面板交叉四门同拒绝，add 不越预检文件不变；锚点定义可见子树、引号/注释/block scalar 内合并字样、他段嵌套 originRequest 惰性不误杀（block scalar 内容不进 origin 扫描）。proxyType 值为空（真值或在续行）、锚点/标签前缀单独占行尾跨行、别名/锚点+别名取值一律按模式存在（socks-proxy）检出，五处同口径四门同拒绝；显式 `""`/null/其他平标量/`"*a"` 字面不误报。
+- **低危**：面板文件含 YAML 不可打印控制字符（VT/FF/C0/DEL，tab/LF/CR 除外）字节预检整文件作废不采信端口，引号/注释/block scalar/flow/键侧/行首内同口径，known 为空常见端口 fail-closed 不关，UTF-8 中文/CRLF/tab 引号注释不误杀。顶层 originRequest 未闭合 flow（EOF/吞 ingress/嵌套/引号未闭合/前缀）与粘连 flow（前缀粘连、闭合尾随垃圾、冒号粘连、flow 根未闭合/粘连）打标记分类器无法判定四门同拒绝；顶层跨行闭合 flow 无模式键分类器/模式/面板不误报（改写门既有生成器形态口径不变）。
+- 测试：新增 `tests/test-round52.sh`（901 ok / 0 FAIL），check.sh 登记下限 820 与文件数下限 32→33，round46–51 文件数钉对齐 33。受影响文件逐个运行全绿（round47 391、round48 320、round49 396、round50 263、round51 415、round52 901、config-parse 1076、cli-smoke 52，均 0 FAIL；不跑全量，协调者收敛前统一跑）；ShellCheck 0.10.0 分块 rc=0（setup+tunnel、round46–49、round50–52+check.sh，CI 参数）。README 中英、docs/安全与影响说明同步。
+
+### 审计修复（第五十一轮）
+
+第 50 轮再审计 2 条中危残余 + 附带顶层 originRequest 核实（先写 `tests/test-round51.sh` 回归，基线 161 ok / 254 FAIL 确认红，再逐项修复）。子命令接口不变，证据链只加强不削弱。
+
+- **M-1′ 面板键侧 tab 与 flow port 尾随 tab**：面板区键/值正则 `[[:space:]]` 逐位点收为字面空格（flow 切段标量起始、引号键成对、平标量指示符、嵌套 port 探测、list 段/合并/port= 探测、flow 主键与 flow port 值、行首缩进、序列项键、块式合并/主键；仅标签否定类 `[^[:space:]...]` 保留防标签 token 吞分隔符）。键侧 tab（裸/引号键与冒号之间，块式/序列项/flow/list/合并/嵌套 port/server 键本身）与 flow port 尾随 tab（裸/引号值、逗号前）整文件作废不采信端口，known 为空常见端口 fail-closed 不关；键冒号前空格合法保留，引号/block scalar（空格缩进后 tab）/注释内 tab 不误杀。
+- **M-2′ flow_value_depth 双前缀/verbatim 标签**：字段 flow 值前缀循环剥离——锚点+标签双属性两序、verbatim 标签 `!<...>`（URI 含逗号旧正则断裂）同认，标签字符集排除 flow 指示符防粘连 `!tag{` 被吞；剥后仍以 &/! 起头且含 `{`/`[` 的粘连/未知前缀形一律 fail-closed 标记（跨行返回深度跳续行、闭合形只标记）。双前缀/verbatim 跨行 originRequest 分类器无法判定，no_public/危险门/unsupported/面板交叉四门同口径，bastionMode/proxyType 跨行检出，add 不丢条目；双前缀单独占行尾块式续行模式键检出；双前缀单行闭合无模式键、双前缀后引号含 `{`、他段双前缀跨行惰性不误报。
+- **附带顶层 originRequest 四门**：proxyType 注释明说顶层与条目内 originRequest 均可写，bastionMode 同 struct 顶层默认同口径——顶层 originRequest 子树（块式/flow/跨行/大小写/双前缀/verbatim/前缀单独/flow 根/引号键/键前修饰/ingress 后）进 origin 扫描供模式键检测，no_public/unsupported 同查顶层模式键（顶层 hostname 单服务键同口径，round48 惰性 8 断言对齐），四门同拒绝、add 文件不变；顶层无模式键/false、他段嵌套惰性不误报。
+- 测试：新增 `tests/test-round51.sh`（415 ok / 0 FAIL），check.sh 登记下限 380 与文件数下限 31→32，round46/47/48/49/50 文件数钉对齐 32。受影响文件逐个运行全绿（round44 81、round45 111、round46 144、round47 391、round48 320、round49 396、round50 263、round51 415、cli-smoke 52、config-parse 1076，均 0 FAIL；不跑全量，协调者收敛前统一跑）；ShellCheck 0.9.0 分块 rc=0（setup+tunnel、round46–51+check.sh，CI 参数）。README 中英、docs/安全与影响说明同步。
+
+### 审计修复（第五十轮）
+
+第 49 轮再审计 2 条中危残余 + 低危顺手（先写 `tests/test-round50.sh` 回归，基线 116 ok / 147 FAIL 确认红，再逐项修复）。子命令接口不变，证据链只加强不削弱。
+
+- **M-1 面板冒号后 `\t` 字面 t bug**：`_panel_colon_rest_ok` 旧正则 `[^\ \t]` 在 bash ERE 里 `\t` 是字面 t，t 开头合法值（`note: test`）被误拒整文件作废、空格后 tab 反被采信。改显式 tab 变量逐字判定：剥前导空格后首字为 tab 即拒（紧跟冒号/空格后同口径），块式/flow 平键另须空格或 EOL，引号键 flow 可粘连值；块式键行/序列项/flow 段三调用点回归矩阵覆盖。注释-only 值（`note: # comment`）同修不误拒。
+- **M-2 ingress 块式跨行 flow 条目四门假干净**：`item_skip_depth` 跳过段此前不打分类器标记，跨行 flow 条目被静默跳过，no_public/危险门/unsupported/面板交叉假干净、add 改写静默丢条目。跨行 flow 条目与条目字段 flow 值跨行（含 originRequest 跨行、未闭合 EOF）一律经 body 标记进分类器无法判定集，四门同口径 fail-closed，add 不越预检、文件不变；单行 flow/他段跨行 flow 惰性不误报。
+- **低危顺手**：shebang PATH 缩短为系统四目录（判定段只用绝对路径命令，`env -i` 白名单 PATH 仍全集），长度内（226 字符）同时 `-u LD_DEBUG` 与 `-u LD_TRACE_LOADED_OBJECTS` 护住 bash 本体，wrapper 生成与 guard 卸载识别同步认五形态；OriginRequest 大小写变体（OriginRequest/ORIGINREQUEST/originrequest）下 bastionMode/proxyType 模式键同口径检出、unsupported 同认，他段惰性不误报；面板平标量中段/空格后/尾随 tab 整文件作废（修剪只去空格不吞 tab，注释只认空格+# 起头），引号/block scalar/注释内 tab 不误杀；`tunnel create` 父目录符号链接逐前缀查含相对路径首组件（`link/sub`、`link/../sub` 与绝对路径同口径，副作用前拒绝）。
+- 测试：新增 `tests/test-round50.sh`（263 ok / 0 FAIL），check.sh 登记下限 230 与文件数下限 30→31，round46/47/48/49 文件数钉对齐 31。受影响文件逐个运行全绿（round44 81、round45 111、round46 144、round47 391、round48 320、round49 396、round50 263、cli-smoke 52，均 0 FAIL；不跑全量，协调者收敛前统一跑）；ShellCheck 0.9.0 分块 rc=0（入口三文件、setup+tunnel、guard、round46–50+check.sh，CI 参数）。README 中英、docs/安全与影响说明同步。
+
+### 审计修复（第四十九轮）
+
+第 48 轮再审计 4 组中危残余整类重做（先写 `tests/test-round49.sh` 回归，基线 135 ok / 273 FAIL 确认红，再逐项修复）。子命令接口不变，证据链只加强不削弱。
+
+- **M-A1 入口 env 换行死循环**：环境转储改 NUL 分隔解析（`/proc/self/environ` 逐条 `builtin read -d ''`，无 /proc 时 `env -0` 同口径），值含换行（含换行 cwd 的 PWD）是一条完整条目，不再被行解析拆假条目判脏、保留后重演死循环；重复 env 条目一律判脏重 exec 折叠为单一白名单，歧义消除（重复 SSH/SUDO 丢弃不取末值冒充）；keep 值控制字符校验：`SSH_CONNECTION`/`SUDO_USER` 非法丢弃、`TSM_*` 路径变量非法拒绝运行、HOME 非法不保留；hostile 预扫描经绝对路径 awk 读 environ（builtin 本身可能已被冒充时不靠 builtin 自证），子进程跑完后父进程 `kill -KILL` 自杀（TERM 可被 trap 忽略、exit 可被函数冒充返回），退出码 137 明说不保留子进程码。
+- **M-A2 解释器进程 ld.so 环境边界**：README/CHANGELOG/docs 明说 shebang 解释器本体（`/usr/bin/env`）由内核以调用者环境启动，其 ld.so 环境（`LD_PRELOAD`/`LD_AUDIT`/`LD_TRACE_LOADED_OBJECTS` rc0 假成功）在 env 解析 `-u` 之前即已作用、不在剥离范围，与直跑 bash 边界同级，依赖 sudo `env_delete`/systemd 干净环境；代码能收的收：shebang 长度内（245 字符）`-u` 增 `LD_TRACE_LOADED_OBJECTS` 护住 bash 本体，wrapper 生成与 guard 卸载识别同步认新旧四形态逐字节。
+- **M-B ingress 条目形态**：别名/锚点/标签/标量/嵌套序列条目一律经扫描器 body 标记进分类器无法判定集，段键大小写变体与重复段键（及段值锚点/标签/标量形态）同进分类器，块式/flow/flow 根三处同口径；no_public/危险门/unsupported 同拒绝，add 不静默丢条目、文件不变；他段惰性同形态不误报。
+- **M-D 面板形态**：块式 server 子键 flow 值里的嵌套 port 不提取且整文件作废，与 flow server 嵌套 port 三形一致（块式嵌套映射 port 如 tls: 下 port: 不提取不作废）；键行冒号后须空白/EOL（块式/flow 平键冒号粘连非映射，引号键 flow `{"port":18080}` 合法保留，tab 分隔作废）；block scalar 头全形校验（`>-foo`/`>+-`/`>0`/`>10`/`>--`/`| -` 等作废，锚点/标签前缀合法头保留，flow 内 block scalar 作废）；平标量指示符后 tab 与内含冒号 tab 作废（`-foo`/`?foo`/`:foo`/`a:b` 合法保留）。
+- **低危顺手**：他段撇号（don't 平标量）不误拒（引号只在标量起始位置打开，tunnel/panel/top-key 三处）；惰性模式键不误报（bastionMode/proxyType 只查真实条目 originRequest 子树）；guard 重复 status 键判 unknown、拒绝洗白、rollback-failed 不砖；`tunnel create` 父目录预检（文件/符号链接/不可写副作用前拒绝，缺失预建）；whitelist 恰输 0 取消、含 0/非法/缺 SSH 端口留本步重输。
+- 测试：新增 `tests/test-round49.sh`（396 ok / 0 FAIL），check.sh 登记下限 380、文件数下限 29→30，round46/47/48 文件数钉对齐 30。全部 30 个测试文件逐个运行全绿（合计 6169 ok / 0 FAIL / 2 skip；非 check.sh 单次全量，沙箱单文件 firewall-guard 即约半小时故分批跑同一文件集）；ShellCheck 分块 rc=0（入口/库/setup/round46-49+check.sh），test-firewall-guard.sh 全文件 ShellCheck 沙箱 OOM 未验证。README 中英、docs/安全与影响说明同步。
+
+### 审计修复（第四十八轮）
+
+第 47 轮再审计 3 组中危残余整类重做（先写 `tests/test-round48.sh` 回归，基线 97 ok / 220 FAIL 确认红，再逐项修复）：
+
+- **M-A′ 入口冒充+直调环境**：生产模式入口（`tvm-manager.sh`/`tsm-manager.sh`/`run.sh`）先判定环境是否恰为白名单，否则 `env -i` 自重 exec 白名单环境（PATH/HOME/LANG/LC_ALL/TMPDIR 钉死、`SSH_CONNECTION`/`SUDO_USER`/`TSM_*` 路径变量保留），导出函数冒充 `set`/`builtin`/`exec`、PATH 前置 fake `dirname`/`stat`、`LD_*`/`BASH_ENV` 整类封死；shebang/wrapper 以 `env -S` 在 bash 启动前剥 `BASH_ENV`/`LD_*` 并钉 PATH、`bash --posix` 使特殊 builtin 不可冒充，wrapper 再 `env -i` 剥 `BASH_FUNC_*`；`_tsm_dir` 等目录求取改参数展开免外部 `dirname`；直调命令（systemd-run/iptables/nft/ss/ip/awk/grep/date/stat/sha256sum/flock/getent 等）继承的只有入口白名单，`XTABLES_LOCKFILE`/`TZ`/`GLIBC_TUNABLES`/`MALLOC_*`/`OPENSSL_CONF`/`NLSPATH`/`LOCPATH` 整类不进子进程，README「全部外部命令」声称与代码一致。直跑 `bash` 脚本且 `BASH_ENV`/`LD_PRELOAD` 已毒化时其加载在脚本首行之前、无从撤销（自重 exec 只保证后续进程干净），经 wrapper 执行则启动前剥离——边界在 README 明说。guard 卸载 wrapper 所有权识别认新/旧三形态逐字节。
+- **M-B′ 惰性路由提升**：ingress 解析改段感知扫描，只认真实 ingress 段条目直属字段；他段嵌套/flow/block scalar/引号字符串、顶层 hostname/service、条目内 originRequest 嵌套字段内的 hostname/service 为惰性文本，不解析为路由。分类器、hostname 计数、no_public、回读、判重、危险路由、改写 unsupported、面板交叉核对、tunnel report 同口径：惰性条目不误报、不误挡、改写不提升为真公开路由；重复键整条不采信、锚点/标签键字段不采信、ingress 别名值明说无法判定，结论不假干净。
+- **M-D′ 面板非法形态采信**：引号键成对校验（block/flow/序列项）、server 段序列后端口、序列项首键重复（跨项同名不误报）、带点锚点/别名、平标量非法形态（指示符起头、内含 `: `、尾冒号；URL 与多词平标量不误杀）、嵌套 flow port 不提取——整文件作废+reason，常见端口 fail-closed 不关。
+- **低危顺手**：trap 入场忽略再次信号明说请等待；guard 未知旧状态（畸形/缺失 status）抗洗白同已锁状态；`tunnel create` 前 FIFO/悬空链接/目录目标预检，副作用前拒绝；whitelist 纯空格留本步重输（空格仍不等同回车/all）；原子复制/写文件 `mv -fT`+失败清临时文件、源普通文件校验，恢复竞态不留残留不移入目录。
+- 测试：新增 `tests/test-round48.sh` 317 条，check.sh 登记下限 260、文件数下限 28→29；全量 check.sh 29 文件 5772 ok / 0 FAIL / 2 skip。ShellCheck 0.9.0 分块零告警（run.sh+manager+common、tunnel+guard、setup、round46/47/48+check，未冒充全量单次）。README 中英、docs/安全与影响说明同步。
+
+## v0.2.0（未发布）
+
+首个公开版本。0.1.0 未打 tag 即并入 0.2.0（配置向导+零入站全套+tailnet 端口白名单一并定版）。维护者打签名 tag 时定稿；未发布前不要把本节当作已发布说明引用。发布前剩余事项（维护者）：生成/注册签名钥匙、allowed-signers 与主页指纹、作者改写与逐提交签名、推送、分支保护、CI 首绿、签名 tag v0.2.0 与 Release、真机验收清单（见 README 支持矩阵）。
+
+### 审计修复（第四十七轮）
+
+第46轮再审计 3 组中危残余 + 低危顺手，按整类 fail-closed 重做不逐样本补。子命令接口不变，证据链只加强不削弱。
+
+- M-A′ 环境改向整类：生产模式逐命令 `env -i` 白名单环境（curl/cloudflared/apt-get/dnf/systemctl/tailscale/sshd/python3：PATH 钉死系统目录、HOME=/root、语言固定，apt 另钉 `DEBIAN_FRONTEND=noninteractive`、cloudflared 另钉 `NO_AUTOUPDATE=true`、python3 另加 `-I` 隔离），白名单外一律不进子进程——curl 的 `CURL_CA_BUNDLE`/`SSL_CERT_*`/`SSLKEYLOGFILE`、cloudflared 的 SSL/proxy、`APT_CONFIG`/apt proxy/SSL、dnf 的 `DNF_VAR_*`/`DNF0-9`/proxy、systemctl 的 `DBUS_SYSTEM_BUS_ADDRESS`/`XDG_RUNTIME_DIR`/`SYSTEMD_*`、`PYTHONPATH`/`PYTHONHOME`、`TS_AUTHKEY` 等整类消除，不再逐变量枚举。**proxy 取舍明说：代理环境变量不保留**（调用者环境 proxy 可改向下载/隧道连接），确需代理写 root 所有的系统配置（apt.conf.d/dnf.conf 代理项仍生效），curl/cloudflared 直连失败明说不静默绕行；自定义 CA 装系统信任库。入口（tvm-manager/tsm-manager/run.sh wrapper）清导出函数与 `LD_*`/`BASH_ENV`/`PYTHON*`、全局 PATH 钉死、测试模式判定只用绝对路径 realpath；测试模式覆盖（stub/PATH/HOME）保留。
+- M-B′ ingress 顶层形态分类：根形态整类分类 fail-closed，只认生成器形态（可选单独 `---` 后列 0 块映射、ingress 列 0 裸键空值块序列或同行闭合 flow）；`---` 统一缩进、flow 根跨行、锚点/标签 flow 根、锚点/标签/显式/合并/别名/转义键、ingress flow 值跨行、锚点值+别名、大小写键、无缩进序列、多文档/指令、他键 flow 跨行等无法归类根形态一律拒绝自动改写，unparsable/dangerous 改写门/unsupported 三门同一形态集，rewrite 纵深防御，不产重复键/坏配置，配置不变。
+- M-D′ 面板子键层：server 段/flow 段内无法归类行（锚点/标签/转义/合并键、大小写 port 键、序列/裸标量、重复键）整文件作废+reason；他段非法形态（未定义别名、任意层级重复键、合并键、flow 跨行）整文件不采信；多文件任一不可信整集作废、不关常见端口 fail-closed（即使已有监听端口）；符号链接/非普通文件/不可读配置明说原因。锚点定义后别名引用在他段合法认，他段正常嵌套/列表不误杀。
+- 低危：credentials-file/tunnel 回读与根形态分类同集（大小写重复、锚点/标签/别名/block scalar 值拒绝，单/双引号转义正确回读，无法归类既有配置 create 拒绝覆盖）；guard 跨状态迁移洗白面（核心证据剥离后 pending↔confirmed 互写拒绝，rollback-failed 记录放行但强制保留证据标记防洗白）；trap 补 SIGHUP（退出码 129，处理中忽略 HUP，tailscale up 先装 trap 后起后台关窗口）；whitelist 纯空格答案拒绝（不等同回车/all，两侧空格 all/端口表修剪认）；恢复/写文件/下载到目录拒绝并落盘核实，不假成功。
+- 测试：新增 tests/test-round47.sh（基线红确认）391 条，check.sh 登记下限 320、文件数下限 27→28。README 中英同步。
+
+### 审计修复（第四十六轮）
+
+第45轮再审计 4 条中危 + 低危顺手。子命令接口不变，证据链只加强不削弱。
+
+- M-A 安装信任环境改向：`tsm_setup_curl` 首参 `-q` 禁读 `$HOME/.curlrc`（insecure/cacert/proxy 可废 TLS 或改向，`--proto` 挡不住配置文件放宽项）；生产模式 `tsm_cmd` 逐命令中和环境改向——cloudflared 固定 `HOME=/root` 并清全部 `TUNNEL_*`（TOKEN 远程管理、URL/HOSTNAME/UNIX_SOCKET 单服务转发、BASTION/SOCKS5/HELLO_WORLD/QUICK_TUNNEL 模式、ORIGIN_CERT 等），apt-get 清 `APT_CONFIG`（自备 apt 配置改 sources/trusted 口径），curl 清 `CURL_HOME`；测试模式保留覆盖。
+- M-B ingress 顶层键形态：引号键 `"ingress":`/`'ingress':`、冒号前空格 `ingress :`、统一缩进、flow 根映射内 ingress、重复顶层 ingress 键，unparsable/dangerous 改写门/unsupported 三门统一识别并拒绝自动改写（无法无损切段），明说人工规范化为列 0 裸键 `ingress:`，不产重复顶层键；rewrite 本身纵深防御；dangerous 路由判定仍解析条目，引号键下危险路由不漏检。
+- M-C `http_status` 非 404：只认恰为 `http_status:404` 的 orphan 为可丢弃终结/无公开路由；`http_status:200/503` 等非 404 对全部主机名返回该状态，计公开路由（app/cloudflared not-needed 回读同口径），unsupported 门拒绝自动改写静默丢弃变 404，tunnel 报告标注意不标正常。
+- M-D 面板配置解析：只认生成器形态（顶层块映射 `server:` 直属 `port`/`server_port`、单/双引号键值、flow `{port: ...}`）；面板自身不可解析的非法 YAML（tab 缩进、flow `{port=18080}`、顶层序列与映射混排、重复 server/port 键）与合法非生成器形态（server 锚点/标签、显式键、合并键、port 标签值、flow 跨行）整文件不产出可信 known 端口，常见端口 fail-closed 不关、白名单默认集不并入，警告明说只认生成器形态。
+- 低危：域名大小写/尾点归一判重（add 落盘归一、remove/同域名多条/dangerous 排除同口径）；whitelist 回读与配置加载器同口径（BOM/空白/注释/引号/末行胜），effective 失败在 whitelist/ACL/lock（dry-run 与正式）/审计 BAD 行明说具体原因不吞错、不冒充空集；credentials-file/tunnel 认引号键/冒号前空格/引号值/行尾注释，重复顶层键拒绝采信；备份/恢复原子落盘（同目录临时文件 mv），trap 与正常回滚路径恢复/重载失败明说回滚失败不假宣称；证据痕迹集统一（state_format 标记/generation/两哈希/快照 generation，shape/write_state 防降级/pending 预检共用，快照痕迹单独存在也不洗白）；ssh.socket rc=2 时 whitelist `all`/空集与 lock 空集同口径警告放行、非空集拒绝。
+- 测试：新增 tests/test-round46.sh（基线红 88 条 FAIL 确认）144 条，check.sh 登记下限 120、文件数下限 26→27。README 中英同步。
+
+### 审计修复（第四十五轮）
+
+第44轮再审计 5 条中危残余 + 第43轮全量审计追加项（3/5/6/8 与第44轮 M1–M4 及本轮残余重叠，覆盖见各条；1/2/4/7/9 本轮新修）。子命令接口不变，证据链只加强不削弱。
+
+- M1′ 面板配置端口解析：只认顶层 `server:` 段直属 `port`/`server_port` 可信键（含 flow 式、单/双引号键值），`support`/`transport`/`export_port`、他段/嵌套段/顶层 `port` 一律不算；known 集不可信（杂端口）时不关常见端口 fail-closed，杂端口不进白名单默认集（默认集只并入可信面板端口），面板端口未核实明说。
+- M2′ ingress 改写对称：add/remove 同查 YAML 不可解析；rewrite 遇 `path`/`originRequest`/重复 hostname/非 404 orphan 等无法无损重排字段拒绝自动改写并逐条明说人工编辑（配置不变）；orphan catch-all 补 panel unix socket 判定，不静默删除/拓宽；apply 回读精确核对目标路由且过硬拦截判定。
+- M3′ whitelist 回读：已锁 pending/confirmed 时验 guard 生效集，conf 与生效集不一致判重做；已锁状态下改白名单只落配置并明说「未生效，须 unlock 后重新 lock」且退出码非零，不假完成（同集才报已生效）。
+- M4′ ssh.socket 解析 rc=2：实际 SSH 端口采集报未核实，ingress（本地端口一律拦）/白名单（拒绝写入）/lock（非空集拒绝、空集警告）三处 fail-closed 或明说，不静默少一源。
+- L4′ cloudflared 调用生产统一 `HOME=/root`，与 cert 判定路径一致；测试模式保留覆盖。
+- 追加1 白名单读路径校验：生效集/配置集读路径逐 token 校验（合法端口、≤64），伪造/注入形态集 fail-closed 不落防火墙规则、审计判 BAD 不自证。
+- 追加2 `tailnet_ports` 纳入 state_format=2 完整性派生与证据形态校验：剥字段/畸形判证据不足，降级写盘拒绝洗白（空字段显式全端口合法；bootcheck 剥字段仍按全端口重应用保公网关闭并报证据不足，取舍见代码注释）。存量 state_format=2 状态若无该字段，须 unlock→lock 升级。
+- 追加4 SSH 端口变更不砖恢复：旧白名单集校验以状态集/实际 SSH 端口为准，不再用当前 `TSM_SSH_PORT` 校验旧集，改配置端口不砖 confirm/repair；新集仍须含配置+实际端口。
+- 追加7 Ctrl-C trap：sshd 改绑落盘后 INT/TERM 回滚 drop-in 并重载；`tailscale up` 中断杀子进程并清理授权链接临时文件；退出码 130/143。
+- 追加9 ShellCheck：`tvm-common.sh` normalize 累加器改名消 SC2178/SC2128 五条 warning，门禁绿。
+- 低危：域名 token 数字后缀（panel1/admin2 等）拦截；app/cloudflared 回读加深（路由过硬拦截判定、凭据文件存在非空、not-needed 须无公开路由）；可选步 `n` 已确认不需要与 `s` 跳过未完成区分（panel 无面板自动确认不需要，回执分列）；空格输入不等同回车（步提示/确认/主菜单）；安装选择非法输入重选、子提示 `0`/EOF 取消返回、状态目录 700。
+- 测试：新增 tests/test-round45.sh（基线红 81 条 FAIL 确认）111 条，check.sh 登记下限 100、文件数下限 25→26；round40/44 fixture 对齐新回读口径。README 中英同步。
+
+### 审计修复（第四十四轮）
+
+- M1 ingress 硬拦截扩围：拦截集并入 `TSM_SSH_PORT`、sshd 实际监听端口（ssh.socket 声明端点+`sshd -T`+实际监听采集三源）、1Panel 已知端口（实际监听+停机时读已知配置路径的 port 键）；面板有安装证据但端口读不到时常见端口（10086/9999/8888/9090）fail-closed 硬拦（无证据不拦、80/443 不入常见集，取舍见 setup.sh 注释）；Vaultwarden 未配 `TSM_VW_PORTS` 时 8080/8000 强确认身份（通用应用端口不硬拦，与 tunnel.sh suspect 注意口径一致）；域名按 token 判定扩围（my-panel/manage/console/1-panel/admin-panel 等，panelist 不误拦）。
+- M2 ingress 改写保留既有危险路由：改写前对全部既有路由（含 catch-all/path-only）跑硬拦截+高危 unix socket+顶层模式键（token/url/warp-routing/bastion 等，与 tunnel.sh 同口径）判定，命中拒绝自动改写并逐条列出（不泄漏 token 值）；删除危险路由本身放行（整改路径），顶层模式键仍拒绝并指引人工编辑；8080 suspect 注意级不计入（强确认接入的应用不挡后续改写）。
+- M3 向导状态回读：`tsm_setup_step_verified` 对 sshd 回读绑定判定、panel 回读监听分类（无监听有证据=未核实重做、无证据 skipped 才跳过）、whitelist 回读配置行并与实际 SSH 端口交叉、app 回读 ingress 路由、cloudflared 回读 cert+隧道配置；audit 步永不凭状态跳过。状态/续跑文案与实现对齐。
+- M4 SSH 端口口径：ssh.socket 改绑保留现有端点端口集（不写死 22，端口读不到拒绝改绑）；白名单默认集并入 sshd 实际监听端口，写入校验缺实际端口 fail-closed（实际读不到明说未核实）；lock 前置（dry-run 与正式同口径）查白名单含实际 SSH 端口、面板端口不在白名单明说。锁网判定/证据链未改，只在确认前加前置核对。
+- L1 安装信任：官方 install.sh 哈希打印后二次确认才执行；cloudflared 二进制按架构选包并校验 GitHub 官方发布 asset sha256 digest，取不到校验和拒绝二进制路径指引仓库包（不做强确认放行，取舍见注释）；全部安装 curl 固定 `--proto '=https' --proto-redir '=https'`；下载落盘拒符号链接目标/父目录（临时文件校验后 mv）。
+- L2 向导步提示：仅回车执行、s 跳过、0 返回，其余输入提示重新选择不执行（此前任意输入落到执行）。
+- L3 全套回执：任一步 skipped/failed（后跳过）列入未完成项且退出码非零（panel 无面板自动跳过同样列出并注明可忽略口径），不再报全套完成。
+- L4 cert 路径：生产模式固定 `/root/.cloudflared`（cert 与凭据目录），不读 HOME；测试模式保留覆盖。
+- L5 面板识别多信号：监听进程+1pctl+已知安装路径+unit 文件结合；有证据无监听明说未核实不静默跳过，全无证据才跳过。
+- 测试：新增 tests/test-round44.sh（基线红 56 条 FAIL 确认），覆盖 M1–M4/L1–L5；check.sh 登记下限 70、文件数下限 24→25；README 中英同步。子命令接口不变。
+
+### 管理台结构重组（第四十三轮）
+
+- 按维护者指定结构重组：01 · 查看（只读）[01]–[07] 不变；02 · 完整配置向导 [08] 一键完整配置（绑管理面→锁网→Tunnel→审计）、[09] Tailscale 安装/登录/配置、[10] SSH 绑定 tailnet、[11] 1Panel 绑定 tailnet、[12] Cloudflare Tunnel 安装/配置、[13] 公开应用接入（ingress）；03 · 锁网流程 [14] 锁网、[15] 确认、[16] 解锁；04 · 维护 [17] 修复、[18] 卸载、[00] 退出。原 [13]/[14] 向导拆到单项入口，单项独立进对应步骤（与 `setup sshd|panel|cloudflared|app`、`tailscale` 子命令同源函数），[08] 走全串联；白名单步仍在串联内与 `setup whitelist` 子命令。状态行下一步同步：未锁指向 [08]、pending 指向 [15]、回滚失败指向 [02] 后 [16]。子命令接口不变。
+- 旧编号落点逐项评估（未发布、无存量肌肉记忆；危险动作均有确认门）：旧 [08] 锁网→新 [08] 一键完整配置，串联含锁网步但每步确认（危险步输 yes）、锁网本身预检+pending 回滚，不会一按即锁；旧 [09] 确认→新 [09] Tailscale 子菜单（只进子菜单，动作再确认）；旧 [10] 解锁→新 [10] SSH 绑定（无 tailnet 地址直接报错，有地址也须救援通道+写入双确认、失败自动回滚）；旧 [11] 修复→新 [11] 1Panel 绑定（检测/引导回读，不代改面板内部配置）；旧 [12] 卸载→新 [12] Tunnel 子菜单（只进子菜单）；旧 [13] Tailscale 向导→新 [13] 公开应用接入（先问域名/端口，ingress 写入前确认且管理面硬拦截）；旧 [14] 全套向导→新 [14] 锁网（预检+显式确认+pending 自动回滚）。方向相反项如上明说，不假装全安全。
+- README 中英菜单预览/分区说明同步，测试文件数 24。测试：新增 tests/test-round43.sh 覆盖四分区编号、下一步标记、pending/回滚失败指向、[09]/[10]/[12]/[13] 单项分发、无效范围、README/CHANGELOG 同步；check.sh 登记下限 25、文件数下限 24。旧轮次测试的菜单编号期望同步新编号。
+
+### 0 基础向导与交互风格对齐（第四十二轮）
+
+- 一键完整配置向导为默认主路径：每步大白话「这一步做什么/为什么/你需要做什么」，术语（tailnet/Tunnel/ingress/端口）首次出现给一句解释；默认值即推荐形态一路回车（安装方式回车选官方仓库包、白名单回车用 SSH+面板推荐集、串联步回车执行），高级选项（官方脚本、全端口 all）折叠不挡路；危险确认仍须输入 yes 并大白话说明后果。
+- 交互与 vbm（`c9a881d`）/vhm（上游 `64e45a5`，0.9.0，fresh clone 实测）对齐：只有键入 0 退出/返回（主菜单空回车/非法输入停留提示，子菜单同）；报错不退出当前选项配置——串联向导步失败停留当前步，给原因、怎么修与回滚入口，可 `r` 重试/`s` 跳过/`0` 返回；子菜单内动作失败停留子菜单可重试。非交互子命令退出码语义不变。
+- README 新增「0 基础快速开始」（救援控制台→手机装 Tailscale→装 tvm→一键向导→验收）与常见卡点 FAQ，README.en 同步 Quick start；README 头部按 vbm/vhm 居中标题+徽章+导航、项目简介。测试文件数 23。
+- 测试：新增 tests/test-round42.sh 18 条，覆盖主菜单/子菜单 0 退出与非法停留、失败重试成功、串联步失败停留重试、大白话术语、白名单回车默认、README 快速开始/FAQ/徽章。check.sh 登记下限 15、文件数下限 23。
+
+### tailnet 端口白名单（第四十一轮，0.2.0 定版）
+
+- 版本号 0.1.0→0.2.0（VERSION 单一来源），全部第四十轮配置向导与本轮白名单进 0.2.0。
+- `TSM_TAILNET_PORTS`（空格分隔 TCP 端口）+ `TSM_SSH_PORT`（默认 22）：默认空=旧形态 tailnet 全端口放行，已锁机器升级不改变规则（迁移口径）；非空时锁网规则 INPUT/FORWARD 只放行白名单端口、其余 tailnet 入站 DROP，UDP tailnet 服务不放行（DHCP/ICMPv6 必需集、established、lo 不变）。
+- 防锁死设计：白名单非空必须包含 SSH 端口（配置校验与 guard 状态写入双拦）；established 保护当前会话；生效集落 guard 状态 `tailnet_ports`（旧状态无字段按空迁移），repair/bootcheck 按状态集重应用，改配置不直接改已锁规则——白名单变更只经 unlock→lock 的 pending/confirm 流程生效（等价防锁死保护，取舍：不做已锁状态下热变更）。审计判定同步：白名单形态逐端口集与生效集精确比对，混合全端口+白名单、缺 SSH 端口、集不一致一律 BAD；hold 罩护保持全 tailnet（重应用过渡防锁死，瞬态）。原有判定/证据链/回滚语义未削弱。
+- 向导新增 whitelist 步（串联：…绑 SSH/1Panel→白名单→锁网 confirm→cloudflared/Tunnel→公开应用→最终审计）：录入校验、写 tvm.conf、生成 Tailscale ACL 模板（tag:vps/tag:admin-device、端口最小权限、SSH check）引导粘贴后台 Access Controls，不持凭据不代提交。
+- 测试：新增 tests/test-round41.sh 38 条（基线红确认），覆盖配置校验拒缺 SSH、iptables/nft 计划形态、审计白名单完整/混合 BAD/缺 SSH BAD/集不一致 BAD/旧形态迁移、guard 状态落盘保留清除、ACL 模板、向导写配置、版本 0.2.0。check.sh 登记下限与文件数 22。README 中英按 0.2.0 更新能力表与菜单预览。
+- 真机未验（新增）：白名单锁网真机 verdict、confirm 新会话经白名单 SSH 端口、ACL 模板后台实际生效、UDP tailnet 服务被挡的实际影响。
+
+### 配置向导（第四十轮）
+
+基线为第三十九轮收尾提交 `804c72f`（0.1.0，工作树干净；基线全套实测 20 文件 4551 条断言、0 失败、2 跳过）。OT 要求支持 Tailscale 安装/配置并扩围零入站全套配置；安全判定/证据链（guard/firewall）未触及，锁网拒绝仅改文案指向向导，confirm 流程只调用不改判定。
+
+- Tailscale 安装/配置（菜单 [13]，`tailscale install|login|hostname|set|key-expiry|reauth|logout|down`）：未装提供官方 apt/dnf 仓库包路径（确切命令打印确认后执行）与官方 install.sh（风险披露+确认，下载打印 sha256 后执行，不做 curl|sh 直灌）；装后校验版本与 tailscaled 服务状态；已装显示版本与升级路径、不静默升级。登录发起 `tailscale up`、提示授权链接、轮询等待在线并校验 tailnet 地址/MagicDNS；hostname 与 accept-routes/accept-dns/shields-up 逐项说明影响、确认执行、prefs 回读不一致报错；key expiry 状态与控制台 Disable key expiry 引导；`--force-reauth` 中断警告+救援通道双确认；logout/down 危险确认且锁网状态（confirmed/pending/rollback-failed/unknown）拒绝。**不持有 Tailscale API key/账号凭据**，授权由用户浏览器完成。
+- 零入站全套（菜单 [14]，`setup all|status|sshd|panel|cloudflared|app`）：sshd 绑定向导分 standalone（sshd_config.d drop-in ListenAddress）与 ssh.socket（socket drop-in 清空默认+tailnet+FreeBind，复用现有 socket 判定）两形态，备份、校验重载、新 tailnet 会话实测确认后生效、失败自动回滚；显式公网 ListenAddress 拒绝代改。1Panel 检测端口/监听，公网可达给绑定/白名单引导并回读，未检测到明说跳过，不代改其内部配置。cloudflared 官方仓库包/二进制安装、`tunnel login` 浏览器授权引导（不持有 Cloudflare 凭据）、创建隧道生成配置、ingress 增删（validate 后重启+回读、失败回滚）、服务启停回读；管理面硬拦截 SSH/1Panel/Vaultwarden 域名与端口进 ingress（与 tunnel.sh 判定同口径）。串联向导装 Tailscale→登录→绑 SSH/1Panel→锁网 confirm→Tunnel 公开应用→最终审计，进度落盘 `setup.state` 可中断续跑，已完成步回读校验后跳过，fail-closed。菜单编号只追加 [13]/[14]，旧 [01]–[12] 不变，旧编号落点安全性不变。
+- 外部命令统一经 `tsm_cmd` 封装，测试模式环境变量覆盖命令路径（stub fixture），生产模式设覆盖拒绝启动（与 TSM_FW_EXEC 同口径）；`tsm_timeout` 支持 shell 函数看门狗。锁网前置拒绝文案指向菜单 [13]/`tailscale install|login|key-expiry`（只改文案不改判定）。
+- 测试：新增 tests/test-round40.sh 99 条（基线代码上 64 条失败确认），stub tailscale/systemctl/apt-get/dnf/curl/sshd/ss/cloudflared 覆盖未装拒绝/包安装/脚本安装/安装失败、已装未登录与在线、hostname/set 成功失败回读不一致、reauth 确认门、logout 危险确认与锁网拒绝、锁网拒绝指向向导、sshd 配置生成/回滚/socket 形态/公网显式拒绝、1Panel 检测三态、cloudflared 安装/登录/创建/ingress 拦截增删/服务启停、串联续跑。check.sh 登记 test-round40.sh 下限 90、文件数下限 20→21。README 中英同步能力边界表、菜单预览、测试文件数 21。
+- 真机未验：真实 Tailscale/cloudflared 安装、真实浏览器授权登录、reauth 实际中断时长、tailscaled/cloudflared 真实服务行为、sshd 真机改绑、1Panel 实际绑定、Tunnel 真实连通与 DNS 路由、公网扫描。向导逻辑为 stub fixture 覆盖，不冒充真机已验。
+
+### 风格对齐（第三十八轮）
+
+基线为第三十七轮收尾提交 `4e10098`（本地已收敛）；按同系列 vbm（`c9a881d`）/vhm（`729bc4a`）项目风格对齐管理台呈现，版本号仍为 0.1.0，未发布。只动呈现与文案，不动已收敛的安全判定/证据链逻辑，子命令接口不变。
+
+- 管理台菜单：平铺 12 项改为框线分区（01 查看（只读）[01]–[07] / 02 锁网流程（变更防火墙）[08]–[10] / 03 维护 [11]–[12]，[00] 退出），与 vbm/vhm 同语言：标题居中、Powered by OmenTwwnmfm、两位数编号且一位/两位数等价、提示「请选择：」。编号重排多数方向安全：旧 [3] 锁网→新 [03] 只读、旧 [5] 解锁→新 [05] 只读；一处方向相反须明说：旧 [8] WebDAV（只读）→新 [08] 锁网（危险动作），但锁网有预检+显式确认，不会一按即锁，且未发布无存量用户肌肉记忆。
+- 状态行常驻顶部：未锁/pending（回滚倒计时，下一步指向 [09] 确认）/confirmed（显示后端）/回滚失败/无法判定五形态，只读 guard 状态文件不触发副作用；损坏状态明说无法判定，不猜未锁。下一步以「← 下一步」标记。
+- 文案前缀：入口/帮助/菜单报错对齐 vbm/vhm 的 [错误]/[警告] 前缀；日志新增 log_ok（[完成] 级别，与既有 [信息]/[警告]/[错误] 并列）。lib 内部 306 处「错误：」散文前缀未批量改写（见报告未改项理由）。
+- README 新增「主菜单预览」节（README.en 同步 Main menu 摘要），测试文件数 18→19 同步。
+- 测试：check.sh 19 文件 4532 条断言通过、0 失败、2 跳过（新增 tests/test-round38.sh 24 条：五形态状态行、分区/编号/下一步、编号映射、无效选择 rc64 与前缀）。ShellCheck 0.10.0 分块零告警（改动文件全覆盖；test-firewall-guard.sh 全文件沙箱 OOM 口径同前，未冒充全量单次）。check.sh 登记 test-round38.sh 下限 20、文件数下限 18→19。
+- 真机未验（不变）：同第三十七轮清单。
+
+### 修复（第三十七轮小修）
+
+基线为第三十六轮收尾提交 `4aaecb3`（本地已收敛：高危 0、中危 0）；只修第三十六轮复审残留 4 项低危，版本号仍为 0.1.0，未发布。poison 出口维持 A，不实施 B。是否仍收敛待复审（只查这 4 项+全套对账），未预先宣称。
+
+- 低危 1 timer 行 printf 瞬时写失败假成功：改写块退出码只反映最后一条命令，timer_pid/timer_kind 行写失败/写截断/重复而后续行成功时，旧复数校验只数非 timer 行，放行 mv 出缺/错 timer 记录并报成功。现复数校验 timer 两行恰一行且逐字等于入参（规范化键计数+逐字相等另计），不合即不 mv、返 1 退避、原文件不动。第三十六轮条目中「printf 失败同样拦下」的过宽声称已在该条目内改准。
+- 低危 2 同 inode 原地改写/截断不被发现：`-ef` 只比 dev+inode，快照后原地改写/截断/追加同一 inode 旧校验全过、mv 覆盖新内容。现 mv 前经 fd 重读与快照逐字节比对（cmp），内容变即拒绝。取舍：状态文件不足 1KB、快照已在盘上，逐字节比对成本可忽略且无漏检；stat 大小/mtime 会漏同大小改写与恢复 mtime，哈希多工具依赖与碰撞面，均不如 cmp。同内容原地重写不误拒。
+- 低危 3 最终校验后 mv 前窗口：chmod/fsync 前移到最终校验之前、fd 保持打开到 mv 之后，窗口收窄至仅 mv 本身。边界明说：POSIX rename 无 compare-and-swap，最终校验与 mv 间残余窗口不可消除，恰在此刻同 inode 改写/换文件仍可能被覆盖，不宣称已封死；状态目录 root:700、状态文件 600 为信任界，不抗 root 竞态。第三十六轮条目「读后被删/换不覆盖」的无条件声称已改准。
+- 低危 4 文档口径滞后：CONTRIBUTING 与 ci.yml 断言量级/时长由「约 20 分钟、4200 断言量级」更新为「约 25-28 分钟、4500 断言量级」。
+- 测试：check.sh 18 文件 4508 条断言通过、0 失败、2 跳过（新增 tests/test-round37.sh 39 条，基线代码上修前 32 条失败确认；单跑约 24 分 37 秒）。注入经 printf 函数覆写（timer 行丢行/截断/重复、快照后原地改写/截断/追加/同大小恢复 mtime/同内容重写）+ PATH stub chmod（窗口内改写）。ShellCheck 0.10.0 分块零告警（run.sh+manager+common、lib+.github/scripts、tests 逐文件除 test-firewall-guard.sh 全文件沙箱内存 OOM 口径同前几轮，未冒充全量单次）。check.sh 登记 test-round37.sh 下限 35、文件数下限 17→18，README 中英测试文件数同步 18。
+- 真机未验（不变）：真实 Tailscale 登录新会话 confirm、ssh.socket 真机改绑与状态语义、systemd timer 实际触发与 transient 文件原文、重启重应用/pending 过期回滚、iptables/nft 真实 verdict 与 Docker 重启规则持久性、真实 cloudflared、外部端口扫描；CI/release 门禁未在 GitHub 上实际跑过。
+
+### 修复（第三十六轮小修）
+
+基线为第三十五轮收尾提交 `a7d46bc`；只修第三十五轮复审残留 1 项中危 + 附带低披露，版本号仍为 0.1.0，未发布。poison 出口维持 A，不实施 B。是否收敛待复审（只查该项+全套对账），未预先宣称。
+
+- 中危 timer 记录更新读失败不截断状态：`_tsm_guard_update_timer_record` 旧实现 while 循环输入重定向打开失败/读中途 I/O 错误时提前结束与正常 EOF 不可分，tmp 只剩 timer 两行仍 mv 覆盖，销毁 status/deadline/证据等回滚依据。现显式打开校验（fd 与路径同文件 `-ef` 判定，fd 保持到 mv 前复核）、`cat` 快照传播读 rc（读错误与 EOF 可分）后只在自有快照上改写；mv 前独立复数 tmp，status/deadline_epoch 行须存在、非 timer 行数须与原文件一致（timer 行 printf 瞬时写失败当时未拦、第三十七轮补；非 timer 行写盘截断由行数不合拦下），读后文件被删/换/换符号链接在校验时点不 mv、不复活、不覆盖新文件（同 inode 原地改写当时未覆盖、校验与 mv 间窗口当时未收窄，第三十七轮处理并明说残余边界）；任一失败返 1 走调用方退避，原文件逐字节不动。全仓整类核查：保留旧行的读改写状态文件仅此一处，其余写盘（write_state/快照/基线/unit）均为新鲜生成且生成 rc 已校验后才 mv。
+- 低披露：手动 bootcheck 武装/记录/ensure 失败文案分流——明说 systemd 路径退避重试、手动调用不会自动重试须重跑 bootcheck/repair 或 unlock，不再无条件承诺退避重试。
+- 测试：check.sh 17 文件 4469 条断言通过、0 失败、2 跳过（新增 tests/test-round36.sh 38 条，基线代码上修前 21 条失败确认；单跑约 24 分 35 秒）。读失败注入经 PATH stub cat（首读失败/中途错误/读中删换换链接）+ bootcheck 真入口样本。ShellCheck 0.10.0 分块零告警（run.sh+manager+common、lib+.github/scripts、tests 逐文件除 test-firewall-guard.sh 全文件沙箱内存 OOM 口径同前几轮，未冒充全量单次）。check.sh 登记 test-round36.sh 下限 30、文件数下限 16→17，README 中英测试文件数同步 17。
+- 真机未验（不变）：真实 Tailscale 登录新会话 confirm、ssh.socket 真机改绑与状态语义、systemd timer 实际触发与 transient 文件原文、重启重应用/pending 过期回滚、iptables/nft 真实 verdict 与 Docker 重启规则持久性、真实 cloudflared、外部端口扫描；CI/release 门禁未在 GitHub 上实际跑过。
+
+### 修复（第三十五轮小修）
+
+基线为第三十四轮收尾提交 `696c9f4`；只修第三十四轮复审残留 M1（中危必修）+ 顺带低危，版本号仍为 0.1.0，未发布。poison 出口维持 A，不实施 B。是否收敛待复审（只查 M1+全套对账），未预先宣称。
+
+- M1 证据失败预检终局保回滚出口：剥/畸形证据字段保留 state_format 标记时，pending 重应用预检命中不再直接终局——跳过注定被拒的完整状态写盘，仍武装一次回滚计时（武装前重算 remain，deadline 不延长）、ensure boot units、窄口径更新状态内 timer_pid/timer_kind 记录（其余行含畸形证据逐字保留，不洗白），再终局码 2（RestartPreventExitStatus=2 不成环）；写盘后拒形态同收口。武装/ensure/记录任一失败返回瞬时码 1 退避，日志明说自动回滚/重启出口未确认，不再误导等待。nohup kind 明说重启无兜底请勿重启。重复/变体 timer 键归一唯一 canonical。
+- 低危：lock 状态门拦截扩到 bootcheck rc≠0（回滚成功但 boot unit 卸载失败 rc=1 不再吞证据信号放行 lock，文案分流终局/瞬时/锁忙；bootcheck 码义不变保留退避重试卸载）；repair 计时死亡文案按存活分流（legacy 拒绝、reapply 失败、复检未过三出口，出口现检存活，不存活明说不会自动回滚立即 unlock）。
+- 测试：check.sh 16 文件 4431 条断言通过、0 失败、2 跳过（新增 tests/test-round35.sh 97 条，基线代码上修前 62 条失败确认；单跑约 25 分 2 秒）。test-round34 武装期望翻转（不武装→武装一次、复跑再武装一次，stub pid 改真实形态）。ShellCheck 0.10.0 分块零告警（run.sh+manager+common、lib+.github/scripts、tests 逐文件除 test-firewall-guard.sh 全文件沙箱内存 OOM 口径同前几轮，未冒充全量单次）。check.sh 登记 test-round35.sh 下限 80、文件数下限 15→16，README 中英测试文件数同步 16。
+- 真机未验（不变）：真实 Tailscale 登录新会话 confirm、ssh.socket 真机改绑与状态语义、systemd timer 实际触发与 transient 文件原文、重启重应用/pending 过期回滚、iptables/nft 真实 verdict 与 Docker 重启规则持久性、真实 cloudflared、外部端口扫描；CI/release 门禁未在 GitHub 上实际跑过。
+
+### 修复（第三十四轮小修）
+
+基线为第三十三轮收尾提交 `a8086fa`；只修第三十三轮复审残留 3 项中危，版本号仍为 0.1.0，未发布。poison 出口维持 A，不实施 B。是否收敛待复审（只查这 3 项+全套对账），未预先宣称。
+
+- 证据失败写盘拒绝终局化：剥 generation/snapshot_sha256 保留 state_format=2（及字段畸形/标记畸形）时，pending 重应用在武装计时前预检防降级确定性拒绝，bootcheck 映射终局码 2、不循环重武装；状态保持 pending，原计时到期回滚出口保留。证据失败时其他写盘被拒形态同口径终局。证据完好/基线篡改全零落盘口径不变。
+- legacy pending repair 拒绝重应用：无标记无痕迹状态漂移或计时死亡时 repair 明确拒绝并指引等待回滚或 unlock 后重新 lock，不再报成功后写入 baseline_sha256 部分证据制造不可 confirm 状态；完整+存活不重应用路径与 confirm legacy 口径不变。test-round26 漂移夹具改证据完好形态。
+- unit 状态真实 not-found 组合：is-active 打印 inactive 退出码 4（不存在 unit，真实 systemd 本机实测）落 is-enabled 双重确认，stage2 形态决定结果；failed/4 等未实测组合仍 unknown fail-closed。未装 nftables 机器不再假阳性共存警告。
+- 低披露：lock 状态门不吞 bootcheck rc=2 终局信号（回滚成功但证据失败时明说并拒绝本次 lock，复核后重试）；pending/confirmed 证据红字在重应用前先落日志，信号窗口内被杀证据已留痕。
+- 测试：check.sh 15 文件 4334 条断言通过、0 失败、2 跳过（新增 tests/test-round34.sh 70 条，基线代码上修前失败确认；首跑 4333 ok/1 FAIL 为 test-round26 旧 legacy 夹具，改证据完好后复跑全绿，单跑约 23 分 44 秒）。ShellCheck 0.10.0 分块零告警（run.sh+manager+common、lib、.github/scripts、tests 逐文件除 test-firewall-guard.sh 全文件沙箱内存 OOM 口径同前几轮，未冒充全量单次）。check.sh 登记 test-round34.sh 下限 65、文件数下限 14→15，README 中英测试文件数同步 15。
+- 真机未验（不变）：真实 Tailscale 登录新会话 confirm、ssh.socket 真机改绑与状态语义、systemd timer 实际触发与 transient 文件原文、重启重应用/pending 过期回滚、iptables/nft 真实 verdict 与 Docker 重启规则持久性、真实 cloudflared、外部端口扫描；CI/release 门禁未在 GitHub 上实际跑过。
+
+### 修复（第三十三轮小修）
+
+基线为第三十二轮收尾提交 `73dfe61`；只修第三十二轮复审残留 5 项必修，版本号仍为 0.1.0，未发布。poison 出口维持 A，不实施 B。是否收敛待复审（只查这 5 项+全套对账），未预先宣称。
+
+- A3 基线维度洗白封死：pending bootcheck 证据校验失败时，重应用重写状态的 `baseline_sha256` 写全零留痕（格式合法、与新基线文件必不符），confirm 证据校验真拒，文案「confirm 将被拒」与事实一致；repair 路径证据预检通过后行为不变。
+- A3 证据携带到所有 pending 出口：证据校验前移到所有 pending 出口分支前统一执行（pending_rc 0/1/2/3/4、deadline 过期、pending-like/deadline 远未来 force_rollback、回滚成功/确定性/瞬时/卸载失败），不阻断重应用与回滚；瞬时失败保留退避码 1 但文案报证据，回滚成功但证据失败终局码 2。confirmed 重应用/补装失败出口对称携带。legacy 无证据 pending 回滚成功终局码由 0 变 2（状态仍 rolled-back）。
+- A1 unit 状态两阶段退出码守卫：`_tsm_unit_state` is-active 只认 `active/0`、`inactive|failed/3`，is-enabled enabled 家族只认退出码 0、disabled/masked 家族只认 1、not-found 只认打印 not-found 且退出码 1/4；空输出不再判 not-found（真 not-found 打印 not-found），超时（124/137）/异常退出码/输出与退出码矛盾/未列形态一律 unknown fail-closed。systemd 不可用文案区分 systemctl 缺失与 systemd 未运行，查询失败不冒充无 systemd。
+- 测试下限登记：check.sh 总量下限 3850→3900、test-round31.sh 逐文件 140→175、新增 test-round33.sh 登记 290、文件数下限 13→14；README 中英测试文件数同步 14。
+- 低披露：README 中英真机未验清单补齐 transient 原文抓取、ssh.socket 真机改绑、Docker 重启规则持久性、外部端口扫描；CI 注释断言量级 3707→4200 且 before 口径与脚本一致；CONTRIBUTING 空/未设置 before fail-closed 口径与脚本一致、断言量级同步。
+- 测试：check.sh 14 文件 4264 条断言通过、0 失败、2 跳过（新增 tests/test-round33.sh 318 条，基线代码上 216 ok / 102 FAIL 后收紧 README 断言范围另 4 条红；单跑约 23 分 55 秒）。ShellCheck 0.10.0 分块零告警（run.sh+manager+common、lib、.github/scripts、tests 逐文件除 test-firewall-guard.sh 全文件沙箱内存 OOM 口径同前几轮，未冒充全量单次）。
+- 真机未验（不变）：真实 Tailscale 登录新会话 confirm、ssh.socket 真机改绑与状态语义、systemd timer 实际触发与 transient 文件原文、重启重应用/pending 过期回滚、iptables/nft 真实 verdict 与 Docker 重启规则持久性、真实 cloudflared、外部端口扫描；CI/release 门禁未在 GitHub 上实际跑过。
+
+### 修复（第三十二轮小修）
+
+基线为第三十一轮收尾提交 `08f21b6`；只修第三十一轮复审残留 4 点，版本号仍为 0.1.0，未发布。poison 出口维持 A，不实施 B。是否收敛待复审（只查这 4 点+全套对账），未预先宣称。
+
+- A3 pending bootcheck 证据绑定：未到期 pending 证据全剥/快照缺失/代次哈希双不符时仍重应用+重新武装（deadline 不变、不砖），但红字终局码 2 收尾；校验在重写状态前，免新基线洗白旧缺口。confirmed 口径不变。
+- B1 nft 必需规则位置判定：forward/input 裸 drop 之后的必需/tailnet/网桥规则永不生效、不计数判不完整，与 iptables 对称；hold 双后端同口径（nft hold 含裸 drop 无效、ipt hold 必需在 DROP 后重建）。
+- A1 nftables.service 共存判定认 unknown：activating/查询超时等 unknown 与 active/enabled 同发共存警告，明确 disabled/not-found 才不警告。
+- A4 空/未设置 BEFORE fail-closed：首推口径只认全零 SHA，空值不当首推只验 HEAD 放行。
+- 小瑕疵：README 中英测试文件数 12→13；循环内同名断言加区分后缀（不删覆盖）。
+- 测试：check.sh 13 文件 3942 条断言通过、0 失败、2 跳过（test-round31.sh 新增 30 条，修前 176 ok / 11 FAIL；单跑约 22 分 46 秒）。ShellCheck 0.10.0 分块零告警（run.sh+manager+common、lib、.github/scripts、tests 逐文件除 test-firewall-guard.sh 全文件沙箱内存 OOM 口径同前几轮，未冒充全量单次）。
+- 真机未验（不变）：真实 Tailscale 登录新会话 confirm、ssh.socket 真机改绑与状态语义、systemd timer 实际触发与 transient 文件原文、重启重应用/pending 过期回滚、iptables/nft 真实 verdict 与 Docker 重启规则持久性、真实 cloudflared、外部端口扫描；CI/release 门禁未在 GitHub 上实际跑过。
+
+### 修复（第三十一轮审计）
+
+基线为第三十轮验收提交 `0ee099d`；本节随本轮最终提交落盘（最终 HEAD 以交付报告为准），版本号仍为 0.1.0，未发布。poison 出口维持 A，不实施 B。
+
+- A1 unit 状态 fail-closed：`_tsm_unit_state` 只认明确 `inactive/failed` 才落 is-enabled，activating/deactivating/reloading/unknown/空/多行/报错/超时一律 unknown，不再误判 disabled 放行。
+- A2 ssh.socket 搜索目录与 guard 生产清单同源（`_tsm_systemd_prod_search_dirs`，13 目录含 control/transient/generator/attached 层），不再漏看高优先级 drop-in/本体的公网改绑。
+- A3 audit/bootcheck 证据内容级绑定：pending/confirmed 证据不足（快照缺失/代次不符/哈希不符/字段全剥/legacy 无证据）audit rc=2 且有输出，bootcheck 仍重应用锁定但终局红字 rc=2。旧格式 confirmed 与字段全剥不可区分，一律判证据不足，unlock 后重新 lock 升级；不砖。
+- A4 CI 签名门禁 BEFORE 异常检查前移：畸形/不可 fetch 的 BEFORE 在 signers 缺失警告之前 fail-closed，堵 force-push 删 signers 自拆；空 BEFORE 保持首推式验 HEAD。
+- B1 规则集必需集齐全判定：iptables 分 v4/v6（lo/established/tailscale0/DHCP/ICMPv6 错误四类/ND 三类/终结 DROP，forward 同口径）、nft input/forward 等价集、hold 双后端同口径复用条件；逐条删除任一必需规则均判不完整，repair/bootcheck 重应用而非跳过。
+- C1 README 升级验签旅程（中英）：verify-tag + 指纹双渠道核对后才 checkout，allowed_signers 落盘用户侧信任文件（root:600、父目录 root:700，仓库文件非信任根、永不自动替换）；英文救援补手动恢复命令块与 boot unit 停用步骤。
+- C2 维护者首发清单与推送顺序：作者改写+逐提交签名（推荐）与分段推送两条路取舍、时点数字与复核命令、topics/description/PVR/分支保护、真机前置、`TSM_UPDATE_IMPLEMENTED` 首发保持 0 的翻转规则。
+- 测试：check.sh 13 文件 3912 条断言通过、0 失败、2 跳过（新增 tests/test-round31.sh 157 条，基线代码上 46 ok / 111 FAIL；总量下限抬升 3850；单跑约 20 分 28 秒）。ShellCheck 0.10.0 分块零告警（run.sh+scripts 组、lib 组、.github/scripts 组、tests 逐文件除 test-firewall-guard.sh 全文件沙箱内存 OOM 口径同前几轮，未冒充全量单次）。
+- 真机未验（不变）：真实 Tailscale 登录新会话 confirm、ssh.socket 真机改绑与状态语义、systemd timer 实际触发与 transient 文件原文、重启重应用/pending 过期回滚、iptables/nft 真实 verdict 与 Docker 重启规则持久性、真实 cloudflared、外部端口扫描；CI/release 门禁未在 GitHub 上实际跑过。
+
+### 修复（第二十九轮审计）
+
+基线为第二十八轮收尾提交 `460a005`；本节随本轮最终提交落盘（最终 HEAD 以交付报告为准），版本号仍为 0.1.0，未发布，标注 experimental。poison 出口维持 A，不实施 B。
+
+- H1 停用 ssh.socket 回归修复：解析声明前判 enabled/active，停用未启用不采信默认公网声明、README 的 sshd_config 出路可达；启用未启动仍按声明判，active 即使 disabled 也按实际判；drop-in 改绑但 socket 停用同样不满足合规。
+- 中危别名 unit 目录优先级（ssh.socket/sshd.socket 按目录优先级取本体、两名不同文件合并判、被遮蔽 alias 不合并身份）与 systemd 持有监听全端口核对（声明可信时未声明公网监听任意端口判不合规，README 明说 fail-closed 边界）。
+- 中危证据字段剥离降级封死：状态写入 `state_format=2` 标记，带标记或留有证据痕迹而字段缺失/畸形时 confirm/repair/audit 拒绝，畸形哈希写入报错不清零，标记状态拒绝降级写入；真 legacy（无标记无痕迹）按旧口径并警告。全剥离与真 legacy 不可区分的边界明说（状态文件 600 为信任界，不声称抗 root 篡改）。
+- 中危 tailnet 单来源降级死代码修活（命令替换吞标志变量），隔离测试验 rc 与提示；百分号解码支持大写 hex。
+- 中危共存假阴性边界披露（未检出不证明无共存，audit 明说未覆盖形态），lock 确认后 TOCTOU 复检含共存管理器新出现拒绝。
+- 中危英文 README 旅程顺序（安装→改绑→首次 lock）、附件校验照做可达（只下 tarball 只验其行）、CI timeout 40/release 45 与文案同步、支持矩阵与英文判读表更新。
+- 中危签名门禁删文件自拆堵死（allowed-signers 历史曾有而现缺失判 fail）；release 验 cutover..HEAD 逐提交签名，cutover 未填拒绝发布（无首发例外，维护者文档写明先引入公钥提交再填 cutover）。
+- 中危 check.sh 逐文件断言下限（12 文件登记制，未登记/缺失/掏空判失败），总量下限 3700。
+- 低危打包：WebDAV token 空格归一、CRLF/空格 Alias 解析、named 多报、孤儿 window service 按 SUB 列判定、VERSION 严格解析、experimental 标注（version/status/help/lock）、依赖清单补齐。
+- 测试：check.sh 12 文件 3755 条断言通过、0 失败、2 跳过（新增 tests/test-round29.sh 47 条；单跑约 20 分 8 秒）。ShellCheck 0.10.0 分块零告警（run.sh+scripts 组、lib 组、.github/scripts 组、tests 逐文件除 test-firewall-guard.sh 全文件沙箱内存口径同前几轮，未冒充全量单次）。
+- 真机未验（不变）：真实 Tailscale 登录新会话 confirm、ssh.socket 真机改绑全流程、systemd timer 实际触发与 transient 文件原文、重启重应用、真实 cloudflared、Docker 重启规则持久性、外部端口扫描；CI/release 新门禁未在 GitHub 上实际跑过。
+
+### 修复（第二十八轮审计）
+
+基线为第二十七轮收尾提交 `016c52e`；本节随本轮最终提交落盘（最终 HEAD 以交付报告为准），版本号仍为 0.1.0，未发布。poison 出口维持 A（毒化配置可锁可回滚、confirm 拒绝、明说），不实施 B。
+
+- H1 Ubuntu `ssh.socket` socket activation：SSH 绑定校验解析 socket 本体与 drop-in 监听映射（`ListenStream=` 清空语义、同名 drop-in 优先级、`Service=` 须映射 ssh/sshd 服务、文件信任）并与 `ss` 中 systemd 持有的实际监听核对，按 README 改绑且重启生效后 lock 前置可通过；drop-in 未生效的通配监听、映射异常、sshd_config 残留公网 `ListenAddress` 仍拒绝，停用 socket activation 走 sshd_config 的出路一并写明（中英 README 同步）。
+- 中危 confirm/repair 证据：confirm 验基线内容形态与快照完整性，repair 验 foreign/污染快照（他人同名 nft 表、iptables 快照含锁定跳转）、pending 新连接证明字段，状态 backend 损坏时按可信快照回写；快照版本限定 v2/v3/v4，属主/mode/符号链接信任校验，lock 生成代次写入快照 meta 与状态并以 sha256 钉死快照/基线内容，旧代次快照冒充、内容被改在 confirm/repair fail-closed（旧周期无代次/哈希按 legacy 只验完整性）。
+- 中危 lock TOCTOU：交互确认后持锁复检管理通道前置（地址变化拒绝）与预检/poison 降级（确认期间新出现降级拒绝，不静默变试运行），未覆盖旧快照。
+- 中危 `unlock --dry-run` 口径对齐正式 unlock：非 root、另一后端无法判定、状态损坏 refuse 模式、foreign 快照时退出码非零并明说；快照不可用转残留清理、开机 unit 残留卸载等正式路径一并披露。
+- 中危残留清理：unlock 成功清 confirm 基线与崩溃遗留临时文件，uninstall 清单补临时文件；基线/临时/取证符号链接不跟随不盲删、明说保留且不报完全成功。
+- 中危 confirm 入坏配置降级名单：配置写错时 confirm 与自动回滚/unlock/repair/uninstall 同样降级继续（状态文件为准、配置重置默认值），菜单仍严格校验、README 明说直接跑子命令。
+- 中危 README 判读表与代码对齐：标签集补 `[警告]`/`[不合规]`/`[未核实]`，共存/单来源归注意级，confirm 后口径去掉 pending 提示，补 `unlock --dry-run` 行。
+- 中危 tailnet 单来源降级明说：`ip` 缺失/接口查询失败只按 tailscaled 自报判定时，audit 转出警告并降级退出码，lock 前置明说证据弱于双来源，不再静默全绿。
+- 中危 MagicDNS：`*.ts.net` 按 tailnet 内网面判定，cloudflared ingress 指向 MagicDNS 名的面板端口/Vaultwarden 8080 不当公网域名放行。
+- 中危高危 socket 路径解析：符号链接/父组件链接、`/var/run` 别名、abstract socket（`@name`/`%00name`）、百分号编码、`.`/`..` 段、相对路径归一后判定，docker.sock 等控制面别名形态不绕过名单；路径大小写保留供链接解析。
+- 中危共存 audit 复检与名单补全：audit 全量报异类管理器共存并降级，名单补 nftables.service/shorewall/ferm/fail2ban，按 unit active/enabled 判定、明确停用不警告减假阳性。
+- 中危 CI 门禁：push before 对象不在克隆内时先按 SHA fetch，仍取不到且 allowed-signers 已启用时 fail-closed（不只验 HEAD），before 格式异常/空 allowed-signers 同样拒绝；workflow 同步 fetch 步骤。
+- 中危验签旅程：附件 sha256 钉死后解压前复算（TOCTOU），`diff -r` 之外另查符号链接（须无）与可执行位集合，钥匙轮换期 allowed-signers 多行逐行核对与退役口径写明（中英 README、维护者签名文档同步）。
+- 中危 check.sh 下限抬升到当前口径：11 个测试文件、ok 断言下限 3600。
+- 中低：specifier `%u`/`%g`/`%h` 按 systemd 语义修正为 system manager 恒 root/root/`/root`（与 service User/Group 无关，`$USER`/`$HOME` 仍按合并身份判定），既有误报断言同步改；alias 身份合并（symlink 别名与 `[Install] Alias=` 双向建图，身份/环境候选按相关 unit 集合并）；poison named 层命中记肇事定位；uninstall 孤儿清理停 window service 并复检。
+- 测试：check.sh 11 文件 3707 条断言通过、0 失败、2 跳过（新增 tests/test-round28.sh 56 条；单跑约 19 分 42 秒，套件负载敏感口径不变；中途一次 config-parse 条目上限断言在并发负载下偶发失败，单跑复现全绿）。ShellCheck 0.10.0 按 README 命令分块零告警（run.sh+scripts 组、.github/scripts 组、tests 逐文件；tests/test-firewall-guard.sh 全文件沙箱内存口径同前几轮，未冒充全量单次）。
+- 真机未验（不变）：真实 Tailscale 登录新会话 confirm、ssh.socket 真机改绑全流程、systemd timer 实际触发与 transient 文件原文、重启重应用、真实 cloudflared、Docker 重启规则持久性、外部端口扫描；CI/release 新门禁未在 GitHub 上实际跑过。
+
+### 修复（第二十七轮审计）
+
+基线为第二十六轮收尾提交 `8d63a38`；本节随本轮最终提交落盘（最终 HEAD 以交付报告为准），版本号仍为 0.1.0，未发布。
+
+- 中危 1 specifier 跨文件合并身份：本体/drop-in/类型层/前缀层/模板实例的 User/Group 合并后再展开 %u/%g 与 $USER，依赖键、Environment 同口径；身份注册表按文件覆盖，改写后旧克隆身份不残留误报，普通用户与无 User 的 %u 不误报。
+- 中危 2 `tvm repair` 证据完整性：confirmed 快照缺失/损坏、pending 快照或 confirm 基线缺失/损坏明确拒绝且不重应用；证据齐全才修（confirmed 基线已清除不要求）。
+- 中危 3 timer 存活判定：list-timers 的 NEXT 与 deadline 比对，过期/对不上不算存活；重新武装先停旧 timer，poison 降级 nohup 路径同样停旧 systemd timer。
+- 中危 4 正式 lock 预检后、快照前复检本后端残留，预检与落规则之间出现的残留不再被快照吞掉。
+- 中危 5 初次 lock 应用后复验规则完整性（含网桥集），不完整不报成功；confirm 规则不完整拒绝文案指引先 `tvm repair`。
+- 中危 6 docker0 纳入网桥集精确比对；自定义网桥名警告给出出路（改名或 repair 纳入），不再只报警告无下文。
+- 中危 7 hold 复用按网桥集精确比对：网桥集变化时不复用旧 hold，iptables hold 计划行带网桥集条件。
+- 中危 8 tailnet 地址双来源交叉：`ip addr` 与 tailscaled 状态互核，部分不一致只认交集，单来源伪造/残留地址不判 tailnet。
+- 中危 9 转发警告不被 Docker 存在抑制；异类防火墙管理器痕迹单独检出报告。
+- 中危 10 cloudflared 高危 unix socket 名单：docker.sock 等高危 socket 作 ingress（含 catch-all）判暴露，不按普通本地服务放行。
+- 中危 11 release 预检改 list releases（含分页、draft 可见）：预存附件/已发布同 tag 拒绝防 clobber，空 draft 放行，前缀同形 tag 不误伤，查询失败/畸形 JSON fail-closed；workflow 加 `--verify-tag`、不持久化凭据。
+- 中危 12 附件校验照做流程：下载→SHA256SUMS→克隆同 tag 核公钥指纹（与维护者主页双渠道逐字核对）→验 tag 签名→附件与已验签克隆树逐文件比对→安装，任一步不一致停。
+- 中危 13 CI 签名门禁验强推改写后的全历史（中段未签名提交也红），首推只验 HEAD 并警告；钥匙轮换顺序（旧钥匙签追加新行）与首次引入口径写入 CONTRIBUTING 与维护者签名文档，并有真 git+真 SSH 签名样本覆盖。
+- 中危 14 安装路径文档补齐：sshd 改绑 tailnet（含旧 ListenAddress 累积处理与新连接验证）、status/audit 判读指南、repair 章节、sudo 用法全仓一致；英文 README 安全章节与中文对齐（验签/改绑/判读/repair）。
+- 低危：`lock --dry-run` 过期/损坏 pending 只报告且明说正式 lock 先回滚可继续（不再报「将被拒绝」假阴性），仍只读、退出码非零；uninstall 不论状态记录有无都停孤儿 timer/worker（他处同名不碰，停后仍在场 fail-closed）；poison 报错一次列全跨作用域肇事文件/键（上限合并、去重、修净不挂旧定位），孤儿扫描竞态收紧；tailscale facts 地址先校验形态再规范化（畸形一律 facts_error 不进 tailnet_ips，v6 展开形规范化去重）。
+- 测试：check.sh 10 文件 3651 条断言通过、0 失败、2 跳过（新增 tests/test-round27.sh 171 条；单跑约 18 分 37 秒，套件负载敏感口径不变）。ShellCheck 0.10.0（CI 钉版；本机系统版为 0.9.0，验证用钉版二进制）按 README 命令分块验证零告警：run.sh+scripts 组、.github/scripts 组、tests 逐文件；tests/test-firewall-guard.sh 全文件在沙箱 6GB 内存上限下 OOM（与前几轮同口径），本轮该文件新增段单独检查通过，未冒充全量单次运行。
+- 真机未验（不变）：真实 Tailscale 登录新会话 confirm、systemd timer 实际触发与 transient 文件原文、重启重应用、真实 cloudflared、Docker 重启规则持久性、外部端口扫描；release/CI 新门禁未在 GitHub 上实际跑过。poison 出口维持 A（披露拒绝 confirm），B 待维护者拍板。
+
+### 修复（第二十六轮审计）
+
+- H1 `tvm uninstall` 双后端残留门：任一后端有 TSM 锁定残留、仅 INPUT 策略 DROP 或无法判定（工具缺失且无从未用过证明）一律拒绝并指引先 unlock，确认前后各查一次；清单与实际删除逐项对齐（配置/日志/锁文件/目录保留明说），全局入口只删与安装器 wrapper 逐字节一致者，状态/快照最后删。
+- H2 `lock --dry-run` 只读：pending 过期只报告不触发回滚、不写任何文件；预检与正式 lock 共用同一清单（后端工具、IPv6 无 ip6tables、本后端残留、快照可行性、路径形态/可写、锁忙、poison/nohup 降级），降级退出码非零不报全部通过。
+- transient 豁免收紧：`@` 形态必须带逐字重复 argv0（无重复时 -i 被吞作 argv0 不豁免），空 ExecStart= 只许在精确行之前。
+- poison 肇事归属按来源文件记录（标量覆盖/列表累积），跨扫描旧定位清除，scope 目录/文件/格式异常带定位；扫描缓存同步缓存肇事原因。
+- `tvm repair` 状态矩阵：rollback-failed/损坏/未锁定明确拒绝；pending 查 deadline/systemd 可用/timer 存活/规则完整性，漂移或 timer 死亡按 bootcheck 口径重应用+刷新证明+按剩余时间重新武装（deadline 不延长）；confirmed 先重应用后补装 unit、任一失败不放弃另一项；无 systemd 降级退出码 1。repair/uninstall 入配置损坏恢复降级名单。
+- Docker 网桥集精确比对进 audit 与 lock_intact：锁后新网桥未纳入、已删网桥 RETURN 残留、重复网桥均判不完整并指引 repair 纳入/清除。
+- 100.64 fallback 归属查 tailscaled 状态：Stopped/NeedsLogin/离线不判 tailnet，Running 且在线才认。
+- release.yml 防 clobber：已发布 Release/预存附件拒绝、tag 须在 main、发布前跑 ShellCheck 与全套测试、上传不 clobber、回下载附件集合精确比对；CI 签名门禁验 push 区间全部提交（allowed-signers 取 push 前树）、版本一致性检查；CONTRIBUTING 写明本地合并逐提交签名纪律。
+- README 安装照做：依赖安装命令、克隆发布 tag（未发布明说预发布试用）、sudo 流程、附件校验命令与 SHA256SUMS 同渠道局限披露、卸载口径与代码对齐、支持矩阵标注双机口径日期；验收节真实主机名脱敏（git 历史未改写）。
+- 低危：specifier 依赖键延后展开（User 顺序无关）、User/Group=0 归一 root、%g 已知 User 候选、$HOME root 特例；check.sh 断言下限/skip 上限/文件数下限；test-round25 假绿断言修复。
+
+- 测试：check.sh 9 文件 3480 条断言通过、0 失败、2 跳过（新增 tests/test-round26.sh）；ShellCheck 0.10.0 分块验证零告警（test-firewall-guard.sh 沙箱内存 OOM，与前几轮同口径，未冒充全量单次运行）。套件负载敏感：并发负载下曾出现偶发 FAIL，单跑全绿。
+
+### 修复（第二十五轮审计）
+
+- transient 序列化形态接受：systemd 写 transient unit 的空 ExecStart 重置行 + `ExecStart=@/usr/bin/env "/usr/bin/env" "-i" ...`（@ 前缀、argv0 重复、逐 arg 引号）按 argv 语义解析后与生成命令逐项比对，值钉死不放宽；白名单补 Slice（仅默认 slice）、WorkingDirectory（仅 /、/root）、Environment（仅生成全集赋值）、Nice/CPUWeight/IOWeight 阈值、StandardOutput/Error 不阻塞去向、KillMode、TimeoutStopSec、SourcePath、RefuseManualStart/Stop、Install WantedBy 等保守兼容键，逐项论证见代码注释。fixture 按 systemd 序列化语义构造，真机 transient 原文仍待抓取核对。
+- specifier 语义修正：%u/%g 未知取 root、%h 未知取 /root、%s/%H/%l 中性，仅 %q（pretty hostname 可任意设置）保留候选；同文件 User/Group 已知仍取其值，显式克隆仍命中。普通 unit 不再因 %u/%H 误报毒化。
+- 新增 `tvm repair`：confirmed 后开机 unit 缺失/损坏补装、规则漂移重应用；pending 只补装不代替 confirm。audit 指引与实际一致。
+- poison 报错打印肇事文件/段/键/值；放宽无害全局键（RefuseManualStart/Stop 布尔两值、DefaultStandardOutput/Error=null、LogNamespace），逐项论证见代码注释。
+- Docker 网桥收窄：`br-+`/`br-*` 通配改为锁网时枚举现存 `br-<12 位小写十六进制>` 网桥逐条生成规则，审计同口径；锁后新建 Docker 网络须 `tvm repair` 纳入（fail-closed）。100.64/10 监听按 tailscale0 实际地址集复核归属，非归属降级 public。非 Docker 转发（ip_forward 开且无 Docker 网桥）lock 前警告。
+- `lock --dry-run` 同口径前置预检（状态门/另一后端门/ExecStart/Tailscale 前置），未过退出码 1；只读命令非 root 明说结果可能不完整并指引 sudo；README 补 Ubuntu sshd socket activation 具体步骤。
+- 新增 `tvm uninstall [--yes]`：锁定中拒绝并指引先 unlock，清单式清理计时器/开机 unit/状态/快照/基线/全局入口，明说不删程序目录/配置/日志/WebDAV 数据与 sshd/面板绑定。安装路径指引写入 help。
+- 版本单一数据源：TSM_VERSION 只读仓库根 VERSION 文件，消除双处硬编码；升版 0.1.0 全仓一致。签名自更新未启用时明说手动升级路径，不假装可用。
+
+- 测试：check.sh 8 文件 3396 条断言通过、0 失败（新增 tests/test-round25.sh 46 条）；ShellCheck 0.10.0 分块验证零告警（test-firewall-guard.sh 沙箱内存 OOM，与前几轮同口径）。
+
+### 开源文档与 CI
+
+- 新增 SECURITY.md（GitHub 私密报告渠道）、CONTRIBUTING.md、README.en.md 英文摘要；README 重构安装/支持矩阵/升级/卸载章节并删除自用表述。
+- 新增 release.yml（tag 触发、验签 fail-closed、tarball+zip+SHA256SUMS、回下载校验）；CI 改固定 runner 矩阵（ubuntu-24.04 + ubuntu-22.04）；新增 Issue/PR 模板。
+- 版本号由 0.0.0 升为 0.1.0。
+
+### 已知边界（不变）
+
+- 真实 Tailscale 登录 confirm、systemd timer 实际触发、重启重应用、真实 cloudflared 未真机验证；签名自更新未启用；poison 出口 A；DHCP/ICMPv6 必需回包为例外。
+
+## v0.0.0 第二十四轮审计修复（2026-12-16，版本号不变）
+
+- M1 transient 豁免形状值钉死：env 赋值须与当前配置逐项相等且齐全（PATH 钉死集、HOME=/root、TSM_* 与当前值比对、TSM_TEST_MODE 仅测试模式且为 1），env/bash/manager 路径钉死（/usr/bin/env、钉死目录 bash 或裸名经钉死 PATH、$TSM_SCRIPTS_DIR 下 manager），无 env 形态不再豁免；timer 须恰有一次 OnActiveSec 且有界（1s..86400s），无 On* 键/999d 不豁免。时长解析支持复合与长单位名，TimeoutStartSec=5min 等序列化等价形态兼容。
+- M2 bootcheck pending 重应用耗时扣除：武装前以当前时刻重算 remain 并复检 deadline，已到期直接回滚，不用旧 now 武装过期窗口。
+- M3 Exec 克隆判定整类补齐：%q pretty hostname 候选展开、%d credentials 目录含 unit 名展开、systemd 目录变量（$CREDENTIALS_DIRECTORY/$STATE_DIRECTORY/$RUNTIME_DIRECTORY/$CACHE_DIRECTORY/$LOGS_DIRECTORY/$CONFIGURATION_DIRECTORY）按 unit 名合成候选，$USER/$LOGNAME/$HOME 同文件 User 已知时合成。
+- 中低：Environment/EnvironmentFile 展开延至文件解析完（User/Group 顺序无关，与 Exec 同口径）；target 层引号依赖 Wants="emergency.target" 与通用路径统一剥引号 fail-closed 判定。
+- 低危：ND 白名单与生成口径对齐（ND 须 fe80::/10 源）、WebDAV denylist 补 .git/.svn/.hg/.terraform/*.tfstate/1-panel 段、配置 BOM 首键、tsm_strip_ctrl 去 CR/LF、tsm_canon_path 回退不展开 glob 且 realpath 失败回退、coreutils 预检、DNAT 报告提取 --dports/--to/--to-port、WebDAV loopback 只报注意不报正常、df -hP、stop_timer argv token 边界、DOCKER-USER -N 失败校验、README DHCP 例外与 ShellCheck 分块提示。
+- 测试：check.sh 7 文件 3352 条断言通过、0 失败、2 跳过（skip 行不计入 ok 断言数，环境相关：本机有 tailscale 跳过无地址断言、root 下跳过不可读断言；不同环境断言数与 skip 数会变，比较时须同口径）。ShellCheck 0.10.0 分块等价验证零告警（沙箱内存受限，test-firewall-guard.sh 全文件单跑 OOM，新增段单独检查通过，其余文件逐个通过；不冒充全量单次运行）。真机边界不变（真实 Tailscale 登录 confirm、systemd 实际触发与 transient 文件实际落点形态、重启恢复、真实 cloudflared 均未真机验证）；poison 出口维持 A（披露拒绝 confirm）。
+
+## v0.0.0 第二十三轮审计修复（2026-12-16，版本号不变）
+
+- stop_timer 竞态：cmdline 非空中间态（exec 完成前）也短重试再判 PID 复用，不再放过计时器；真复用进程不误杀。
+- 恢复计划重建 DOCKER-USER：快照记录链锁前存在时先重建空链，锁定期间链被删后 unlock/回滚可自愈，不再半失败进 rollback-failed。
+- cloudflared unix-socket 三形态同 --url 降级：--unix-socket cmdline、TUNNEL_UNIX_SOCKET/TUNNEL_BASTION/TUNNEL_HELLO_WORLD 环境、顶层 unix-socket:/hostname: 键；整类补 originRequest proxyType: socks 与 service unix+tls: 身份判定。
+- 依赖/Unit 值 C 转义解码后判定（Wants=emergency\.target、Unit=tsm-guard-rollback\.service 等），与 Exec/Environment 同口径。
+- transient window 豁免形状收紧为白名单：ExecStart 精确自有形态、ExecStartPre/User=nobody/Condition*/timer 延迟键等一律不豁免。
+- specifier 保守候选展开补 %u/%g/%H/%l/%s/%h（同文件 User/Group 已知取其值，未知取候选组合），grep 预筛同步 tvm-manager.sh 与全部 specifier。
+- 低危：wants 链接目标逐一配对、lock deadline 武装后复检、开机 unit 安装 fsync、confirm 在 systemd 不可见且计时由 systemd 武装时拒绝、drop-in 符号链接目标祖先链信任、confirm 基线读取信任、EnvironmentFile 注册上限 overflow fail-closed、JoinsNamespaceOf 触发、悬空 tvm.conf 符号链接拒绝加载、KeyExpiry 显式 null 与省略同义。
+- 测试：check.sh 7 文件 3305 条断言通过、0 失败、2 跳过（本机 root + 有 tailscale，断言数环境相关），耗时约 11 分 43 秒；ShellCheck 0.10.0（README 命令）零告警。此前双机「3228 条、0 失败」为双机环境结果，本机复跑基线曾 3225 ok / 2 FAIL（stop_timer 竞态），本轮已修复并真绿。真机边界不变（真实 Tailscale 登录 confirm、systemd 实际触发、重启恢复、真实 cloudflared、transient 文件实际落点形态均未真机验证）；poison 出口维持 A（披露拒绝 confirm）。
+
 ## v0.0.0 Linux 双机实测兼容修复（2026-12-13，版本号不变）
 
 - 支持发行版将 `env`/`bash` 安装为符号链接的布局，修复 Ubuntu 26.10 的 Rust coreutils `env` 被误判不可信、导致锁网与回滚计时无法启动的问题。

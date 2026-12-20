@@ -24,6 +24,189 @@ tsm_guard_write_state() {
   local backend=$1 deadline=$2 pid=$3 status=$4 kind=${5:-}
   local lock_epoch=${6:-0} lock_boot_epoch=${7:-0}
   local lock_uptime_ticks=${8:-0}
+  # 代次/证据哈希（第二十八轮中危）+ 状态格式标记
+  # （第二十九轮中危 2）：state_format=2 表示本状态
+  # 承诺证据字段完整（pending 三证据齐全；
+  # confirmed/rollback-failed 代次+快照哈希齐全且
+  # 基线哈希为空；第四十五轮追加2 起另含
+  # tailnet_ports 字段绑定，剥字段降级全端口判
+  # 证据不足）。标记由写入后完整性派生，不接受
+  # 调用方传参；lock 中间态/legacy 不完整不写标记，
+  # 终态证据与标记一并清除。畸形证据报错不清零；
+  # 带标记状态写入后不完整拒绝（防剥字段降级洗白）。
+  local generation=${9:-} snapshot_sha256=${10:-}
+  local baseline_sha256=${11:-}
+  # tailnet 端口白名单生效集（第四十一轮）：pending/
+  # confirmed/rollback-failed 落盘，旧状态无字段按空
+  # （旧形态）迁移；首次 pending 取配置值，后续保留
+  # 状态集（改配置不直接改已锁规则，变更走 unlock->
+  # lock pending/confirm）；终态清除。
+  local tailnet_ports=${12:-} _old_ports=""
+  local _old_status="" _old_ports_present=0
+  _old_ports=$(tsm_guard_read tailnet_ports 2>/dev/null || true)
+  _old_status=$(tsm_guard_read status 2>/dev/null || true)
+  _old_status=${_old_status,,}
+  # 重复 status 键（第四十九轮低危）：同名多行
+  # 取末值口径歧义，旧状态按 unknown 处理，
+  # pending/confirmed 写盘拒绝洗白，
+  # rollback-failed 记录不砖。
+  if [[ $(_tsm_guard_key_count status) -gt 1 ]]; then
+    _old_status=unknown
+  fi
+  _tsm_guard_key_present tailnet_ports && _old_ports_present=1
+  case $status in
+    pending|confirmed|rollback-failed)
+      [[ -n $tailnet_ports ]] || tailnet_ports=$_old_ports
+      [[ -n $tailnet_ports ]] ||
+        tailnet_ports=${TSM_TAILNET_PORTS:-}
+      ;;
+    *) tailnet_ports="" ;;
+  esac
+  tailnet_ports=$(tsm_tailnet_ports_normalize "$tailnet_ports")
+  # 旧集只做形态校验（第四十五轮追加4）：状态集
+  # 以落盘集为准，配置 TSM_SSH_PORT 变更不得砖
+  # confirm/repair 写盘；新集含 SSH 由配置校验+
+  # lock 前置实际端口核对把关。
+  if [[ -n $tailnet_ports ]] &&
+     ! tsm_tailnet_ports_shape_validate "$tailnet_ports"; then
+    printf '错误：guard 状态 tailnet_ports 畸形（%s），拒绝写入。经救援控制台核查后 tvm unlock/重新 lock。\n' \
+      "$(tsm_strip_ctrl "$tailnet_ports")" >&2
+    return 1
+  fi
+  local _old_gen="" _old_snap="" _old_base=""
+  local _old_fmt="" _old_fmt_present=0
+  _old_gen=$(tsm_guard_read generation 2>/dev/null || true)
+  _old_snap=$(tsm_guard_read snapshot_sha256 2>/dev/null || true)
+  _old_base=$(tsm_guard_read baseline_sha256 2>/dev/null || true)
+  _old_fmt=$(tsm_guard_read state_format 2>/dev/null || true)
+  _tsm_guard_key_present state_format && _old_fmt_present=1
+  case $status in
+    pending|confirmed|rollback-failed)
+      if [[ -z $generation ]]; then
+        generation=$_old_gen
+        [[ -n $snapshot_sha256 ]] || snapshot_sha256=$_old_snap
+        [[ -n $baseline_sha256 ]] || baseline_sha256=$_old_base
+      elif [[ $generation == "$_old_gen" ]]; then
+        [[ -n $snapshot_sha256 ]] || snapshot_sha256=$_old_snap
+        [[ -n $baseline_sha256 ]] || baseline_sha256=$_old_base
+      fi
+      ;;
+    *)
+      generation="" snapshot_sha256="" baseline_sha256=""
+      ;;
+  esac
+  [[ $status == pending ]] || baseline_sha256=""
+  # 畸形报错不清零（终态已清全部证据，恢复出口不砖）。
+  if [[ -n $generation &&
+        ! $generation =~ ^[A-Za-z0-9._-]{1,128}$ ]]; then
+    printf '错误：guard 状态 generation 畸形（%s），拒绝写入且不清零。经救援控制台核查状态文件后 tvm unlock/重新 lock。\n' \
+      "$(tsm_strip_ctrl "$generation")" >&2
+    return 1
+  fi
+  if [[ -n $snapshot_sha256 &&
+        ! $snapshot_sha256 =~ ^[0-9a-f]{64}$ ]]; then
+    printf '错误：guard 状态 snapshot_sha256 畸形（非 64 位小写 hex），拒绝写入且不清零。经救援控制台核查状态文件后 tvm unlock/重新 lock。\n' >&2
+    return 1
+  fi
+  if [[ -n $baseline_sha256 &&
+        ! $baseline_sha256 =~ ^[0-9a-f]{64}$ ]]; then
+    printf '错误：guard 状态 baseline_sha256 畸形（非 64 位小写 hex），拒绝写入且不清零。经救援控制台核查状态文件后 tvm unlock/重新 lock。\n' >&2
+    return 1
+  fi
+  # 完整性派生标记 + 防降级写入。tailnet_ports
+  # 纳入派生（第四十五轮追加2）：旧状态为已锁且
+  # 带证据标记/痕迹时字段缺失即剥离，完整性不
+  # 成立、拒绝降级写入洗白（空值字段在场合法，
+  # 是显式全端口旧形态）；首次 pending 自未锁
+  # 状态迁移无此要求，新状态恒写字段绑定。
+  local _complete=0 _fmt_line="" _ports_stripped=0
+  local _old_locked=0 _trace=0
+  case $_old_status in
+    pending|confirmed|rollback-failed) _old_locked=1 ;;
+    unlocked|rolled-back|none|"")
+      # 终态/无状态：首次 pending 合法迁移。
+      # 空状态仅当状态文件不存在（无痕迹时下方
+      # 痕迹判定不触发）；文件存在但 status
+      # 缺失/为空属未知旧状态，见下。
+      if [[ -z $_old_status &&
+            ( -e $TSM_GUARD_STATE || -L $TSM_GUARD_STATE ) ]]; then
+        _old_locked=1
+      fi
+      ;;
+    *)
+      # 未知旧状态洗白面（第四十八轮低危）：
+      # status 畸形/未知版本不是终态，核心证据
+      # 剥离后写 pending/confirmed 同样拒绝，
+      # rollback-failed 记录放行但保留证据标记。
+      _old_locked=1
+      ;;
+  esac
+  _tsm_guard_evidence_trace_present && _trace=1
+  if ((_old_locked && _old_ports_present == 0 && _trace)); then
+    _ports_stripped=1
+  fi
+  case $status in
+    pending)
+      [[ -n $generation && -n $snapshot_sha256 &&
+         -n $baseline_sha256 ]] && _complete=1 ;;
+    confirmed|rollback-failed)
+      [[ -n $generation && -n $snapshot_sha256 ]] &&
+        _complete=1 ;;
+  esac
+  ((_ports_stripped)) && _complete=0
+  # 旧状态已锁且有证据痕迹（含快照 generation）
+  # 时，核心证据（generation/snapshot_sha256）
+  # 缺失的写后不完整拒绝降级洗白，与 shape
+  # 校验同一痕迹集（第四十六轮低危）；第四十
+  # 七轮低危扩到跨状态迁移：confirmed 剥核心
+  # 后写 pending、pending 剥核心后写 confirmed
+  # 同样拒绝，不靠换状态洗白。例外只有
+  # rollback-failed 记录（回滚已失败时拒绝落盘
+  # 会留下与实况不符的 pending/confirmed，比
+  # 洗白更危险）：放行记录但强制保留
+  # state_format=2 标记，形态校验仍判证据
+  # 不足、后续 pending/confirmed 写盘仍被拒，
+  # 不洗白。lock 中间态 pending 基线未捕获
+  # （gen/snap 齐、baseline 空）核心不缺失，
+  # 不在此拒；首次 pending 自未锁迁移不受此
+  # 限（旧快照痕迹是上一周期残留，新证据由
+  # 本次 lock 重新钉死）；终态 unlocked/
+  # rolled-back 是救援出口，证据清除合法。
+  local _core_missing=0 _new_locked=0
+  [[ -z $generation || -z $snapshot_sha256 ]] &&
+    _core_missing=1
+  case $status in
+    pending|confirmed|rollback-failed) _new_locked=1 ;;
+  esac
+  if ((_old_fmt_present || _ports_stripped ||
+       (_old_locked && _trace && _core_missing))); then
+    case $status in
+      pending|confirmed)
+        if ((_old_fmt_present)) && [[ $_old_fmt != 2 ]]; then
+          printf '错误：guard 状态 state_format 畸形或为未知版本（%s），拒绝写入洗白。经救援控制台核查后 tvm unlock/重新 lock。\n' \
+            "$(tsm_strip_ctrl "${_old_fmt:-空}")" >&2
+          return 1
+        fi
+        if ((_complete == 0)); then
+          printf '错误：带证据标记/痕迹的状态证据不完整（字段被剥离/清空，含 tailnet_ports），拒绝降级写入。经救援控制台核查后 tvm unlock/重新 lock。\n' >&2
+          return 1
+        fi
+        ;;
+      rollback-failed)
+        if ((_old_fmt_present)) && [[ $_old_fmt != 2 ]]; then
+          printf '错误：guard 状态 state_format 畸形或为未知版本（%s），拒绝写入洗白。经救援控制台核查后 tvm unlock/重新 lock。\n' \
+            "$(tsm_strip_ctrl "${_old_fmt:-空}")" >&2
+          return 1
+        fi
+        ;;
+    esac
+  fi
+  if ((_complete)) ||
+     ((_old_locked && _trace && _new_locked &&
+       (_core_missing || _ports_stripped ||
+        _old_fmt_present))); then
+    _fmt_line="state_format=2"
+  fi
   tsm_epoch_valid "$lock_epoch" || lock_epoch=0
   tsm_epoch_valid "$lock_boot_epoch" || lock_boot_epoch=0
   _tsm_guard_ticks_valid "$lock_uptime_ticks" ||
@@ -34,8 +217,6 @@ tsm_guard_write_state() {
     lock_uptime_ticks=0
   fi
   tsm_state_init || return 1
-  # 目标是符号链接/目录时 mv 会把状态文件移进目录假成功（低危）；
-  # 字符设备/FIFO 等非普通文件同样拒绝（第八轮低危）
   if [[ -L $TSM_GUARD_STATE ]] || { [[ -e $TSM_GUARD_STATE ]] && [[ ! -f $TSM_GUARD_STATE ]]; }; then
     printf '错误：guard 状态路径 %s 是符号链接或非普通文件，拒绝写入。\n' "$TSM_GUARD_STATE" >&2
     return 1
@@ -43,6 +224,7 @@ tsm_guard_write_state() {
   local tmp
   tmp=$(mktemp "$TSM_STATE/.guard.state.XXXXXX") || return 1
   {
+    [[ -n $_fmt_line ]] && printf '%s\n' "$_fmt_line"
     printf 'backend=%s\n' "$backend"
     printf 'deadline_epoch=%s\n' "$deadline"
     printf 'timer_pid=%s\n' "$pid"
@@ -51,14 +233,267 @@ tsm_guard_write_state() {
     printf 'lock_epoch=%s\n' "$lock_epoch"
     printf 'lock_boot_epoch=%s\n' "$lock_boot_epoch"
     printf 'lock_uptime_ticks=%s\n' "$lock_uptime_ticks"
+    printf 'generation=%s\n' "$generation"
+    printf 'snapshot_sha256=%s\n' "$snapshot_sha256"
+    printf 'baseline_sha256=%s\n' "$baseline_sha256"
+    printf 'tailnet_ports=%s\n' "$tailnet_ports"
   } >"$tmp" && chmod 600 "$tmp" && tsm_fsync_path "$tmp" &&
     mv -f "$tmp" "$TSM_GUARD_STATE" || {
     rm -f "$tmp"
     return 1
   }
-  # mv 已成功后目录 fsync 失败只警告：状态已落盘，报错与事实不符
   tsm_fsync_path "$TSM_STATE" ||
     log_warn "guard 状态目录 fsync 失败（状态已写入，断电时可能丢失）。"
+}
+
+# 窄口径更新 timer 记录（第三十五轮 M1）：证据失败
+# 完整状态写盘被防降级拒绝时，新武装的计时仍须落
+# 记录，否则 audit/repair/unlock 按陈旧 kind/pid
+# 误判、停不到实际计时。只替换/补齐 timer_pid/
+# timer_kind 两行，其余行（含空值/畸形证据）逐字
+# 保留，不洗白证据、不延长 deadline。重复/变体键
+# 归一为唯一 canonical 两行（读口径取最后一行，
+# 留重复即歧义）。
+# 读失败绝不截断（第三十六轮）：旧实现 while 循环
+# 输入重定向打开失败/读中途 I/O 错误时循环提前
+# 结束与正常 EOF 不可分，tmp 只剩 timer 两行仍
+# mv 覆盖，销毁 status/deadline/证据等回滚依据。
+# 现先显式打开校验（fd 与路径同 inode，防打开后
+# 被删/换/换链接冒充），cat 快照传播读 rc（cat
+# 读错误返非零，与 EOF 可分；while read 的 EOF
+# 非零不再承担错误判定），只在自有快照上改写；
+# mv 前独立复数 tmp：status/deadline_epoch 行
+# 须存在、非 timer 行数须与原文件一致、timer
+# 两行恰一行且逐字等于入参（第三十七轮：改写
+# 块退出码只反映最后一条命令，timer 行 printf
+# 瞬时失败/截断/重复而后续行成功时，只数非
+# timer 行会假成功 mv 出缺/错 timer 记录），
+# 且路径仍为同一 inode（读后被删不复活、被换
+# 不覆盖新文件）。同 inode 原地改写/截断/追加
+# -ef 查不出（第三十七轮）：mv 前经 fd 重读与
+# 快照逐字节比对（cmp），内容变即拒绝。取舍：
+# 状态文件不足 1KB、快照已在盘上，逐字节比对
+# 成本可忽略且无漏检；stat 大小/mtime 会漏同
+# 大小改写与恢复 mtime，哈希多一层工具依赖与
+# 碰撞面，均不如 cmp。同内容原地重写比对相等
+# 不误拒（无内容损失）；真变化拒绝后调用方退
+# 避重读新内容。任一失败不 mv、返 1 走调用方
+# 退避，原文件不动。
+# 残余窗口（第三十七轮明说边界）：chmod/fsync
+# 已前移到最终校验之前、fd 保持打开到 mv 之后，
+# 最终 -ef/重读比对与 mv 之间只剩 mv 本身；但
+# POSIX rename 无 compare-and-swap，该窗口不可
+# 消除——恰在此刻同 inode 改写/换文件仍可能被
+# mv 覆盖，不宣称已封死。状态目录 root:700、
+# 状态文件 600 为信任界，能在此窗口写入者已具
+# root 级写权限；不抗 root 竞态与第29轮口径一致。
+_tsm_guard_update_timer_record() { # kind pid
+  local kind=$1 pid=$2
+  case $kind in
+    systemd) [[ $pid == 0 ]] || return 1 ;;
+    nohup|test)
+      [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1 ;;
+    *) return 1 ;;
+  esac
+  [[ -f $TSM_GUARD_STATE && ! -L $TSM_GUARD_STATE ]] ||
+    return 1
+  tsm_state_init || return 1
+  local fd snap tmp
+  { exec {fd}<"$TSM_GUARD_STATE"; } 2>/dev/null ||
+    return 1
+  # fd 与路径须同一文件（-ef 比 dev+inode；不用
+  # stat /proc/PID/fd，magic link 的 stat 结果
+  # 环境相关）。fd 保持打开到 mv 前复核：期间
+  # 文件被删/换/换链接，-ef 即不成立。
+  if [[ ! /proc/$BASHPID/fd/$fd -ef $TSM_GUARD_STATE ||
+        -L $TSM_GUARD_STATE ]]; then
+    exec {fd}<&-
+    return 1
+  fi
+  snap=$(mktemp "$TSM_STATE/.guard.state.orig.XXXXXX") ||
+    { exec {fd}<&-; return 1; }
+  if ! cat <&"$fd" >"$snap"; then
+    exec {fd}<&-
+    rm -f "$snap"
+    return 1
+  fi
+  tmp=$(mktemp "$TSM_STATE/.guard.state.XXXXXX") ||
+    { exec {fd}<&-; rm -f "$snap"; return 1; }
+  local line key seen_pid=0 seen_kind=0
+  local non_timer_in=0 build_rc=0
+  {
+    while IFS= read -r line || [[ -n $line ]]; do
+      if [[ $line == *=* ]]; then
+        key=${line%%=*}
+        key=${key#$'\xef\xbb\xbf'}
+        key=${key#"${key%%[![:space:]]*}"}
+        key=${key%"${key##*[![:space:]]}"}
+        case ${key,,} in
+          timer_pid)
+            ((seen_pid)) || printf 'timer_pid=%s\n' "$pid"
+            seen_pid=1
+            continue ;;
+          timer_kind)
+            ((seen_kind)) || printf 'timer_kind=%s\n' "$kind"
+            seen_kind=1
+            continue ;;
+        esac
+      fi
+      non_timer_in=$((non_timer_in + 1))
+      printf '%s\n' "$line"
+    done <"$snap"
+    ((seen_pid)) || printf 'timer_pid=%s\n' "$pid"
+    ((seen_kind)) || printf 'timer_kind=%s\n' "$kind"
+  } >"$tmp" || build_rc=$?
+  # snap 保留到 mv 前重读比对（原地改写检出），
+  # 各失败出口一并清理。
+  # mv 前独立复数 tmp（不复用改写循环的计数）：
+  # status/deadline_epoch 存在、非 timer 行数与
+  # 原文件一致、timer 两行恰一行且逐字等于入参
+  # 才许落盘。timer 行按规范化键计数（变体/重复
+  # 都算），逐字相等另计：printf 瞬时失败丢行、
+  # 截断值、重复行都会使两计数不合而拒绝。
+  local non_timer_out=0 tmp_status=0 tmp_deadline=0
+  local pid_lines=0 pid_exact=0 kind_lines=0 kind_exact=0
+  if ((build_rc == 0)); then
+    while IFS= read -r line || [[ -n $line ]]; do
+      if [[ $line == *=* ]]; then
+        key=${line%%=*}
+        key=${key#$'\xef\xbb\xbf'}
+        key=${key#"${key%%[![:space:]]*}"}
+        key=${key%"${key##*[![:space:]]}"}
+        case ${key,,} in
+          timer_pid)
+            pid_lines=$((pid_lines + 1))
+            [[ $line == "timer_pid=$pid" ]] &&
+              pid_exact=$((pid_exact + 1))
+            continue ;;
+          timer_kind)
+            kind_lines=$((kind_lines + 1))
+            [[ $line == "timer_kind=$kind" ]] &&
+              kind_exact=$((kind_exact + 1))
+            continue ;;
+          status) tmp_status=1 ;;
+          deadline_epoch) tmp_deadline=1 ;;
+        esac
+      fi
+      non_timer_out=$((non_timer_out + 1))
+    done <"$tmp"
+  fi
+  if ((build_rc != 0 || tmp_status == 0 ||
+       tmp_deadline == 0 ||
+       non_timer_out != non_timer_in ||
+       pid_lines != 1 || pid_exact != 1 ||
+       kind_lines != 1 || kind_exact != 1)); then
+    exec {fd}<&-
+    rm -f "$tmp" "$snap"
+    return 1
+  fi
+  # chmod/fsync 在最终校验之前做完（第三十七轮
+  # 收窄窗口）：旧顺序校验后 chmod/fsync 再 mv，
+  # fsync 耗时全在窗口内；现最终校验后只剩 mv。
+  if ! chmod 600 "$tmp" || ! tsm_fsync_path "$tmp"; then
+    exec {fd}<&-
+    rm -f "$tmp" "$snap"
+    return 1
+  fi
+  if [[ ! /proc/$BASHPID/fd/$fd -ef $TSM_GUARD_STATE ||
+        -L $TSM_GUARD_STATE ]]; then
+    exec {fd}<&-
+    rm -f "$tmp" "$snap"
+    return 1
+  fi
+  # 经 fd 路径重读（读的正是打开的 inode，不跟随
+  # 路径侧符号链接/FIFO 冒充），与快照逐字节比
+  # 对：快照后同 inode 原地改写/截断/追加、快照
+  # 读取中途被改出的撕裂快照，都会在此不合而拒
+  # 绝；路径被换由前后 -ef 拦。重读失败同样拒绝。
+  local snap2
+  snap2=$(mktemp "$TSM_STATE/.guard.state.orig.XXXXXX") || {
+    exec {fd}<&-
+    rm -f "$tmp" "$snap"
+    return 1
+  }
+  if ! cat "/proc/$BASHPID/fd/$fd" >"$snap2" ||
+     ! cmp -s -- "$snap" "$snap2"; then
+    exec {fd}<&-
+    rm -f "$tmp" "$snap" "$snap2"
+    return 1
+  fi
+  rm -f "$snap" "$snap2"
+  if [[ ! /proc/$BASHPID/fd/$fd -ef $TSM_GUARD_STATE ||
+        -L $TSM_GUARD_STATE ]]; then
+    exec {fd}<&-
+    rm -f "$tmp"
+    return 1
+  fi
+  # fd 保持到 mv 之后再关；mv 与上行校验间的残余
+  # 窗口不可消除，边界见函数头注释。
+  if ! mv -f "$tmp" "$TSM_GUARD_STATE"; then
+    exec {fd}<&-
+    rm -f "$tmp"
+    return 1
+  fi
+  exec {fd}<&-
+  tsm_fsync_path "$TSM_STATE" ||
+    log_warn "guard 状态目录 fsync 失败（timer 记录已写入，断电时可能丢失）。"
+}
+
+# 状态键是否存在（第二十九轮中危 2）：键规范化与
+# tsm_guard_read 同口径，区分无标记与空值/畸形标记。
+_tsm_guard_key_present() { # 键
+  [[ -f $TSM_GUARD_STATE && ! -L $TSM_GUARD_STATE ]] ||
+    return 1
+  local want=${1,,} line key
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line#$'\xef\xbb\xbf'}
+    [[ $line == *=* ]] || continue
+    key=${line%%=*}
+    key=${key#$'\xef\xbb\xbf'}
+    key=${key#"${key%%[![:space:]]*}"}
+    key=${key%"${key##*[![:space:]]}"}
+    [[ ${key,,} == "$want" ]] && return 0
+  done <"$TSM_GUARD_STATE"
+  return 1
+}
+
+# 键出现次数（第四十九轮低危）：规范化键名
+# （大小写/键侧空格变体）计数，重复 status
+# 等歧义键判定用。
+_tsm_guard_key_count() { # 键
+  [[ -f $TSM_GUARD_STATE && ! -L $TSM_GUARD_STATE ]] || {
+    printf '0'; return 0; }
+  local want=${1,,} line key count=0
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line#$'\xef\xbb\xbf'}
+    [[ $line == *=* ]] || continue
+    key=${line%%=*}
+    key=${key#$'\xef\xbb\xbf'}
+    key=${key#"${key%%[![:space:]]*}"}
+    key=${key%"${key##*[![:space:]]}"}
+    [[ ${key,,} == "$want" ]] && count=$((count + 1))
+  done <"$TSM_GUARD_STATE"
+  printf '%s' "$count"
+}
+
+# 证据痕迹集（第四十六轮低危统一口径）：state_
+# format 标记键在场，或 generation/snapshot_
+# sha256/baseline_sha256 任一非空，或快照
+# generation 元数据非空。shape 校验、write_state
+# 防降级、pending 重应用预检三处共用同一集——
+# 此前 write_state 不认快照痕迹，状态字段全剥
+# 只剩快照 generation 时写盘可洗白降级。
+_tsm_guard_evidence_trace_present() {
+  _tsm_guard_key_present state_format && return 0
+  [[ -n $(tsm_guard_read generation 2>/dev/null || true) ]] &&
+    return 0
+  [[ -n $(tsm_guard_read snapshot_sha256 2>/dev/null || true) ]] &&
+    return 0
+  [[ -n $(tsm_guard_read baseline_sha256 2>/dev/null || true) ]] &&
+    return 0
+  [[ -n $(tsm_fw_snapshot_meta generation 2>/dev/null || true) ]] &&
+    return 0
+  return 1
 }
 
 tsm_guard_read() { # tsm_guard_read 键
@@ -100,6 +535,13 @@ tsm_guard_status() {
     return 0
   fi
   local status
+  # 重复 status 键判 unknown（第四十九轮低
+  # 危）：pending+unlocked 双行取末值会把已锁
+  # 状态读成未锁，歧义一律 fail-closed。
+  if [[ $(_tsm_guard_key_count status) -gt 1 ]]; then
+    printf 'unknown'
+    return 0
+  fi
   status=$(tsm_guard_read status 2>/dev/null) || status=""
   status=${status#$'\xef\xbb\xbf'}
   [[ -n $status ]] || status=unknown
@@ -262,9 +704,22 @@ _tsm_guard_baseline_capture() {
 }
 
 _tsm_guard_baseline_present() {
-  local path
+  local path owner group mode
   path=$(_tsm_guard_baseline_path)
-  [[ -f $path && ! -L $path ]]
+  [[ -f $path && ! -L $path ]] || return 1
+  # 读取信任（第二十三轮低危）：基线决定旧会话是否
+  # 算新连接，他人可写/非属主文件可被掏空洗白旧
+  # 会话。须属主为当前 euid（生产 root）、他人不可
+  # 写、组写仅限属主组；不合规按基线缺失拒绝。
+  read -r owner group mode <<<"$(stat -c '%u %g %a' -- "$path" 2>/dev/null)" ||
+    return 1
+  [[ $owner == "$(id -u)" ]] || return 1
+  [[ $mode =~ ^[0-7]{3,4}$ ]] || return 1
+  (( (8#$mode & 8#002) == 0 )) || return 1
+  if (( (8#$mode & 8#020) != 0 )); then
+    [[ $group == "$(id -g)" ]] || return 1
+  fi
+  return 0
 }
 
 # CLK_TCK（第十七轮中危 2）：uptime 域阈值与进程
@@ -326,6 +781,21 @@ _tsm_guard_boot_epoch_now() {
 
 tsm_systemd_available() {
   tsm_have systemctl && [[ -d /run/systemd/system ]]
+}
+
+# systemd 不可用原因（第三十三轮 A1 文案）：systemctl
+# 命令缺失与 systemd 未运行（容器/chroot 无
+# /run/systemd/system）是两种处境，文案不混淆；
+# unit 查询超时/报错判 unknown 是第三种（见
+# _tsm_unit_state），不冒充「无 systemd」。
+_tsm_systemd_unavailable_reason() {
+  if ! tsm_have systemctl; then
+    printf 'systemctl 命令缺失'
+  elif [[ ! -d /run/systemd/system ]]; then
+    printf 'systemd 未运行（/run/systemd/system 不存在）'
+  else
+    printf 'systemd 查询失败'
+  fi
 }
 
 # ExecStart 可执行性预检（第十四轮 7）：boot unit、window
@@ -425,7 +895,17 @@ _tsm_guard_exec_system_file_trusted() {
 # 首个命中，不跳过不可信首项去找后面的（裸 bash 查找
 # 语义就是首项）。
 _tsm_guard_exec_precheck() {
-  local env_path bash_path manager
+  local env_path bash_path manager tool
+  # coreutils 预检（第二十四轮低危）：bootcheck 判定
+  # 链依赖 stat/readlink/tr/date/mktemp/grep/awk，
+  # 缺失时判定会以空结果假绿或假红，武装前先验齐。
+  for tool in stat readlink tr date mktemp grep awk; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      printf '错误：ExecStart 预检失败：coreutils 工具 %s 缺失，拒绝武装回滚计时/判定开机 unit 就位。请修复 coreutils 后重试。\n' \
+        "$tool" >&2
+      return 1
+    fi
+  done
   env_path=$(_tsm_guard_exec_env_path)
   manager=$TSM_SCRIPTS_DIR/tvm-manager.sh
   if [[ ! -f $env_path || ! -x $env_path ]] ||
@@ -632,23 +1112,13 @@ EOF
 # generator 输出目录与 system.attached——在高优先级目录放同名
 # unit 即遮蔽被全文比对的那份，systemd 加载遮蔽份而判定全绿。
 # 测试模式只查状态目录（测试可覆写本函数注入 fixture 目录表）。
-# 生产搜索目录全集（第十八轮 1 抽出）：default.target/
-# 别名解析路径口径复用同一清单，不另维护一份。
+# 生产搜索目录全集（第十八轮 1 抽出，第三十一轮
+# A2 上移 common 为单一数据源）：default.target/
+# 别名解析与 ssh.socket 解析复用同一清单，
+# 本函数只委托 _tsm_systemd_prod_search_dirs，
+# 不另维护一份字面清单防再次分叉。
 _tsm_guard_systemd_prod_search_dirs() {
-  printf '%s\n' \
-    /etc/systemd/system.control \
-    /run/systemd/system.control \
-    /run/systemd/transient \
-    /run/systemd/generator.early \
-    /etc/systemd/system \
-    /etc/systemd/system.attached \
-    /run/systemd/system \
-    /run/systemd/system.attached \
-    /run/systemd/generator \
-    /usr/local/lib/systemd/system \
-    /usr/lib/systemd/system \
-    /lib/systemd/system \
-    /run/systemd/generator.late
+  _tsm_systemd_prod_search_dirs
 }
 
 _tsm_guard_systemd_unit_search_dirs() {
@@ -701,15 +1171,18 @@ _tsm_guard_systemd_generator_dirs() {
 # 缓存随子 shell 结束消亡，不回传父进程，父进程后续
 # ensure 仍现扫一次（独立复检，不靠子 shell 结论）。
 _TSM_GUARD_SCAN_CACHE_DEPTH=0
+_TSM_GUARD_POISON_AGGREGATE=0
 
 _tsm_guard_scan_cache_clear() {
-  unset _TSM_GUARD_SCAN_CACHE
+  unset _TSM_GUARD_SCAN_CACHE _TSM_GUARD_SCAN_CACHE_REASON
   declare -gA _TSM_GUARD_SCAN_CACHE=()
+  declare -gA _TSM_GUARD_SCAN_CACHE_REASON=()
 }
 
 _tsm_guard_scan_scope_begin() {
   if ((_TSM_GUARD_SCAN_CACHE_DEPTH == 0)); then
     _tsm_guard_scan_cache_clear
+    _TSM_GUARD_POISON_REASON=""
   fi
   _TSM_GUARD_SCAN_CACHE_DEPTH=$((_TSM_GUARD_SCAN_CACHE_DEPTH + 1))
 }
@@ -737,11 +1210,26 @@ _tsm_guard_scan_cached() { # key impl [args...]
   shift
   if ((_TSM_GUARD_SCAN_CACHE_DEPTH > 0)) &&
      [[ -n ${_TSM_GUARD_SCAN_CACHE[$key]+x} ]]; then
+    # 肇事定位随结论一并缓存（第二十六轮中危 2）：其间
+    # 安全扫描清了 reason 时，缓存危险结论的 suffix
+    # 不变空、不挂别处定位。
+    if ((_TSM_GUARD_POISON_AGGREGATE)); then
+      # 聚合多报：缓存肇事逐行并入当前累积，不覆盖
+      # 本轮其他作用域已收集的定位。
+      local cached_line
+      while IFS= read -r cached_line; do
+        [[ -n $cached_line ]] &&
+          _tsm_guard_poison_note "$cached_line"
+      done <<<"${_TSM_GUARD_SCAN_CACHE_REASON[$key]:-}"
+    else
+      _TSM_GUARD_POISON_REASON=${_TSM_GUARD_SCAN_CACHE_REASON[$key]:-}
+    fi
     return "${_TSM_GUARD_SCAN_CACHE[$key]}"
   fi
   "$@" || rc=$?
   if ((_TSM_GUARD_SCAN_CACHE_DEPTH > 0)); then
     _TSM_GUARD_SCAN_CACHE[$key]=$rc
+    _TSM_GUARD_SCAN_CACHE_REASON[$key]=${_TSM_GUARD_POISON_REASON:-}
   fi
   return $rc
 }
@@ -875,30 +1363,52 @@ _tsm_guard_paths_under() { # 前缀...
 # 输出毫秒；复合时长/百分比/无法解析返回 1，调用方按危险计，
 # 不猜 systemd 复合语义。超长数字截断防溢出回绕成小值。
 _tsm_guard_duration_ms() { # 值
-  local value=${1,,} num unit mult
+  local value=${1,,} part num frac unit mult total=0 seen=0
+  value=${value//[[:space:]]/ }
+  value=${value# }; value=${value% }
   if [[ $value == infinity ]]; then
     printf '999999999999999'
     return 0
   fi
-  [[ $value =~ ^([0-9]+)(us|ms|s|min|h|d|w)?$ ]] || return 1
-  num=${BASH_REMATCH[1]} unit=${BASH_REMATCH[2]:-s}
-  num=${num##"${num%%[!0]*}"}
-  [[ -n $num ]] || num=0
-  ((${#num} > 12)) && num=999999999999
-  case $unit in
-    us) printf '%s' $((10#$num / 1000)); return 0 ;;
-    ms) mult=1 ;;
-    s) mult=1000 ;;
-    min) mult=60000 ;;
-    h) mult=3600000 ;;
-    d) mult=86400000 ;;
-    w) mult=604800000 ;;
-  esac
-  if ((10#$num > 999999999999 / mult)); then
-    printf '999999999999999'
-    return 0
-  fi
-  printf '%s' $((10#$num * mult))
+  [[ -n $value ]] || return 1
+  # 复合分量（第二十四轮 M1）：systemd 序列化可能把
+  # 300 写成 5min、3600 写成 1h、90 写成 1min 30s，
+  # 长单位名（seconds/minutes/hours...）同认；逐分量
+  # 求和，任一分量无法解析整体返回 1 不猜。
+  for part in $value; do
+    [[ $part =~ ^([0-9]+)(\.([0-9]+))?(usec|us|msec|ms|seconds|second|sec|s|minutes|minute|min|hours|hour|hr|h|days|day|d|weeks|week|w|months|month|years|year|y)?$ ]] || return 1
+    num=${BASH_REMATCH[1]} frac=${BASH_REMATCH[3]:-} unit=${BASH_REMATCH[4]:-s}
+    num=${num##"${num%%[!0]*}"}
+    [[ -n $num ]] || num=0
+    ((${#num} > 12)) && num=999999999999
+    case $unit in
+      usec|us) mult=0 ;;
+      msec|ms) mult=1 ;;
+      seconds|second|sec|s) mult=1000 ;;
+      minutes|minute|min) mult=60000 ;;
+      hours|hour|hr|h) mult=3600000 ;;
+      days|day|d) mult=86400000 ;;
+      weeks|week|w) mult=604800000 ;;
+      months|month) mult=2592000000 ;;
+      years|year|y) mult=31536000000 ;;
+    esac
+    if ((mult == 0)); then
+      total=$((total + 10#$num / 1000))
+    elif ((10#$num > 999999999999 / mult)); then
+      printf '999999999999999'
+      return 0
+    else
+      total=$((total + 10#$num * mult))
+    fi
+    if [[ -n $frac && $mult -gt 0 ]]; then
+      frac=${frac}000
+      total=$((total + 10#${frac:0:3} * mult / 1000))
+    fi
+    ((total > 999999999999999)) && total=999999999999999
+    seen=1
+  done
+  ((seen)) || return 1
+  printf '%s' "$total"
 }
 
 # 整数值感知辅助：输出规范化整数，无法解析/超长返回 1。
@@ -925,8 +1435,9 @@ _tsm_guard_size_at_least() { # 值 阈值
 # 值是否引用本项目 unit 或关键 target（target/slice 层
 # Before/After/Conflicts/Wants 等值感知用）。
 _tsm_guard_value_refs_tsm_or_essential() { # 值（小写）
-  local target
-  case " $1 " in
+  local target value
+  value=$(_tsm_guard_dep_value_decode "$1")
+  case " $value " in
     *' tsm-guard-rollback'*) return 0 ;;
   esac
   # 相关 target 全集（第十七轮中危 3 补齐开机事务
@@ -934,7 +1445,7 @@ _tsm_guard_value_refs_tsm_or_essential() { # 值（小写）
   # Conflicts=getty.target 之类同样连带阻断开机事务）
   while IFS= read -r target; do
     [[ -n $target ]] || continue
-    case " $1 " in
+    case " $value " in
       *" $target.target "*) return 0 ;;
     esac
   done <<<"$(_tsm_guard_related_targets)"
@@ -1227,7 +1738,8 @@ _tsm_guard_type_dropin_value_safe() { # section key value [kind]
     Manager:DefaultMemoryPressureWatch)
       case $value in off|no|false|0) return 0 ;; *) return 1 ;; esac ;;
     Manager:DefaultStandardOutput|Manager:DefaultStandardError)
-      case $value in journal|journal+console|inherit|socket)
+      # null 只丢弃输出不阻塞；file:/tty 形态可阻塞/失败。
+      case $value in journal|journal+console|inherit|socket|null)
         return 0 ;; *) return 1 ;; esac
       ;;
     Manager:CPUAffinity|Manager:NUMAMask|\
@@ -1237,7 +1749,12 @@ _tsm_guard_type_dropin_value_safe() { # section key value [kind]
       case $value in default|'') return 0 ;; *) return 1 ;; esac ;;
     Unit:DefaultDependencies)
       case $value in yes|true|on|1) return 0 ;; *) return 1 ;; esac ;;
-    Unit:RefuseManualStart|Unit:RefuseManualStop|\
+    Unit:RefuseManualStart|Unit:RefuseManualStop)
+      # 只挡手动 start/stop，不挡 timer 触发/依赖拉起/
+      # WantedBy 开机拉起，布尔两值均无害（第二十五轮
+      # 中危 4 放宽）。
+      case $value in yes|true|on|1|no|false|off|0) return 0 ;; *) return 1 ;; esac
+      ;;
     Unit:AllowIsolate|Unit:IgnoreOnIsolate|Unit:StopWhenUnneeded)
       case $value in no|false|off|0) return 0 ;; *) return 1 ;; esac ;;
     Unit:CollectMode)
@@ -1428,6 +1945,10 @@ _tsm_guard_type_dropin_value_safe() { # section key value [kind]
     Service:LogRateLimitIntervalSec)
       ms=$(_tsm_guard_duration_ms "$value") || return 1
       ((ms >= 0)) ;;
+    Service:LogNamespace)
+      # 只改 journal 命名空间归属，不影响执行/触发。
+      [[ $value =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+      ;;
     Service:LogRateLimitBurst)
       num=$(_tsm_guard_int_value "$value") || return 1
       ((num >= 0)) ;;
@@ -1546,7 +2067,8 @@ _tsm_guard_type_dropin_value_safe() { # section key value [kind]
       if [[ $kind == target && $section == Unit ]]; then
         case $key in
           Wants)
-            for token in $value; do
+            for token in $(_tsm_guard_dep_value_decode "$value"); do
+              token=$(_tsm_guard_dep_value_decode "$token")
               case $token in
                 tsm-guard-rollback*) return 1 ;;
               esac
@@ -1557,7 +2079,7 @@ _tsm_guard_type_dropin_value_safe() { # section key value [kind]
           Before|After)
             # 只引用本项目才成环/残留拉起；After=network.target
             # 等普通排序是管理员正常定制，不误报。
-            case " $value " in
+            case " $(_tsm_guard_dep_value_decode "$value") " in
               *' tsm-guard-rollback'*) return 1 ;;
               *) return 0 ;;
             esac ;;
@@ -1618,17 +2140,84 @@ _tsm_guard_type_dropin_value_safe() { # section key value [kind]
 # 返回 0=含危险覆盖，1=无危险。
 _TSM_GUARD_DROPIN_UNKNOWN=0
 _TSM_GUARD_DROPIN_EXEC_SEEN=0
+# poison 肇事定位（第二十五轮中危 4）：判定命中时记录
+# 文件/段/键/值，报错时打印。只作诊断不参与判定；
+# 值经 strip_ctrl 后打印，防终端转义伪造。
+_TSM_GUARD_POISON_REASON=""
+_TSM_GUARD_DROPIN_FILE=""
+# 多毒全报（第二十七轮低危）：肇事定位按行累积（去重、
+# 上限 10 条，超出合并为一条省略说明），不再 first-wins
+# 只报第一个、修一个露一个。聚合模式由顶层扫描
+# （dropins/type）开启：聚合内各作用域不清旧定位、跨
+# 作用域累积；聚合外单作用域扫描入口清旧定位（跨扫描
+# 不残留，第二十六轮中危 2 口径不变）。
+_TSM_GUARD_POISON_AGGREGATE=0
+_tsm_guard_poison_note() { # 说明
+  local note=$1 count=0 line
+  [[ -n $note ]] || return 0
+  if [[ -n $_TSM_GUARD_POISON_REASON ]]; then
+    while IFS= read -r line; do
+      [[ $line == "$note" ]] && return 0
+      count=$((count + 1))
+    done <<<"$_TSM_GUARD_POISON_REASON"
+  fi
+  if ((count >= 10)); then
+    local overflow='…（另有更多毒化点未逐条列出，修完已列项后重扫）'
+    case $'\n'"$_TSM_GUARD_POISON_REASON"$'\n' in
+      *$'\n'"$overflow"$'\n'*) ;;
+      *) _TSM_GUARD_POISON_REASON+=$'\n'"$overflow" ;;
+    esac
+    return 0
+  fi
+  if [[ -n $_TSM_GUARD_POISON_REASON ]]; then
+    _TSM_GUARD_POISON_REASON+=$'\n'"$note"
+  else
+    _TSM_GUARD_POISON_REASON=$note
+  fi
+}
+_tsm_guard_poison_suffix() {
+  if [[ -n $_TSM_GUARD_POISON_REASON ]]; then
+    local joined=${_TSM_GUARD_POISON_REASON//$'\n'/；}
+    printf '肇事定位：%s。' "$(tsm_strip_ctrl "$joined")"
+  fi
+}
 _TSM_GUARD_GLOBAL_FILE_MASKED=0
 
 _tsm_guard_dropin_reset() {
   # 模块经 tsm_load_lib 在函数内 source，顶层 declare -A
   # 会变 loader 局部变量；关联数组在此以 declare -gA
   # 建全局，每次判定前重建清空。
-  unset _TSM_GUARD_DROPIN_VALUES _TSM_GUARD_DROPIN_META
+  unset _TSM_GUARD_DROPIN_VALUES _TSM_GUARD_DROPIN_META \
+    _TSM_GUARD_DROPIN_SRC
   declare -gA _TSM_GUARD_DROPIN_VALUES=()
   declare -gA _TSM_GUARD_DROPIN_META=()
+  declare -gA _TSM_GUARD_DROPIN_SRC=()
   _TSM_GUARD_DROPIN_UNKNOWN=0
   _TSM_GUARD_DROPIN_EXEC_SEEN=0
+  # 肇事定位生命周期（第二十六轮中危 2 + 第二十七轮
+  # 低危多报）：聚合外每次合并判定开始清旧定位，毒文件
+  # 修复后安全扫描不再挂过期肇事；聚合内保留累积，
+  # 跨作用域多毒全报。collect 内的未知键/Exec note 在
+  # reset 之后产生，不受影响。
+  ((_TSM_GUARD_POISON_AGGREGATE)) ||
+    _TSM_GUARD_POISON_REASON=""
+  _TSM_GUARD_DROPIN_FILE=""
+}
+
+# 记录某键合并值的来源文件（第二十六轮中危 2）：标量
+# 覆盖/清空重置为当前文件，列表追加累积贡献文件。
+# evaluate 记肇事时用来源而非最后收集的文件——此前
+# 10-bad.conf 的 Nice=19 被报成 20-good.conf。
+_tsm_guard_dropin_src_note() { # id append(0/1)
+  local id=$1 append=${2:-0} cur=${_TSM_GUARD_DROPIN_FILE:-未知文件}
+  if ((append)) && [[ -n ${_TSM_GUARD_DROPIN_SRC[$id]:-} ]]; then
+    case ",${_TSM_GUARD_DROPIN_SRC[$id]}," in
+      *",$cur,"*) ;;
+      *) _TSM_GUARD_DROPIN_SRC[$id]+=",$cur" ;;
+    esac
+  else
+    _TSM_GUARD_DROPIN_SRC[$id]=$cur
+  fi
 }
 
 # 已知键枚举：值感知安全表 + 危险键集的并集。未知键出现
@@ -2057,6 +2646,11 @@ _tsm_guard_global_file_trusted() { # 文件
       return 0
     fi
     [[ -n $resolved && -f $resolved ]] || return 1
+    # 目标祖先链信任（第二十三轮低危）：目标文件
+    # 本身 root:644 但祖先目录他人可写时文件可被
+    # 整体替换，只查目标 mode/属主不够。
+    _tsm_guard_dir_chain_trusted "${resolved%/*}" ||
+      return 1
     read -r owner group mode <<<"$(stat -L -c '%u %g %a' -- "$file" 2>/dev/null)" ||
       return 1
   else
@@ -2141,6 +2735,7 @@ _tsm_guard_dropin_collect_entry() { # section key value [kind]
     # fail-closed。
     _tsm_guard_dropin_key_known_anywhere "$key" && return 0
     _TSM_GUARD_DROPIN_UNKNOWN=1
+    _tsm_guard_poison_note "${_TSM_GUARD_DROPIN_FILE:-未知文件} [$section] $key=$value（未知键，fail-closed）"
     return 1
   fi
   case $section in
@@ -2149,7 +2744,8 @@ _tsm_guard_dropin_collect_entry() { # section key value [kind]
       # 洗白（socket/mount/swap 的 Exec 同理，第十九轮 1）
       case $key in
         Exec*)
-          _TSM_GUARD_DROPIN_EXEC_SEEN=1 ;;
+          _TSM_GUARD_DROPIN_EXEC_SEEN=1
+          _tsm_guard_poison_note "${_TSM_GUARD_DROPIN_FILE:-未知文件} [$section] $key=$value（全局/类型层 Exec 覆盖）" ;;
       esac
       ;;
   esac
@@ -2159,6 +2755,7 @@ _tsm_guard_dropin_collect_entry() { # section key value [kind]
   if [[ -n ${_TSM_GUARD_DROPIN_META[$id]+x} &&
         ${_TSM_GUARD_DROPIN_META[$id]} != "$meta" ]]; then
     _TSM_GUARD_DROPIN_UNKNOWN=1
+    _tsm_guard_poison_note "${_TSM_GUARD_DROPIN_FILE:-未知文件} [$section] $key=$value（键名归一碰撞，fail-closed）"
     return 1
   fi
   _TSM_GUARD_DROPIN_META[$id]=$meta
@@ -2167,8 +2764,10 @@ _tsm_guard_dropin_collect_entry() { # section key value [kind]
     # 语义依赖边界，空格拼会丢；以 | 分隔段传入判定。
     if [[ -n ${_TSM_GUARD_DROPIN_VALUES[$id]+x} ]]; then
       _TSM_GUARD_DROPIN_VALUES[$id]+="|$value"
+      _tsm_guard_dropin_src_note "$id" 1
     else
       _TSM_GUARD_DROPIN_VALUES[$id]=$value
+      _tsm_guard_dropin_src_note "$id" 0
     fi
   elif [[ -z $value ]] &&
        _tsm_guard_dropin_empty_noop "$section" "$key"; then
@@ -2180,14 +2779,18 @@ _tsm_guard_dropin_collect_entry() { # section key value [kind]
     if [[ -z $value ]]; then
       # 普通列表型键空值清空累积（第十四轮 5）
       _TSM_GUARD_DROPIN_VALUES[$id]=""
+      _tsm_guard_dropin_src_note "$id" 0
     elif [[ -n ${_TSM_GUARD_DROPIN_VALUES[$id]:-} ]]; then
       _TSM_GUARD_DROPIN_VALUES[$id]+=" $value"
+      _tsm_guard_dropin_src_note "$id" 1
     else
       _TSM_GUARD_DROPIN_VALUES[$id]=$value
+      _tsm_guard_dropin_src_note "$id" 0
     fi
   else
     # 标量后值覆盖先值（含空值重置）
     _TSM_GUARD_DROPIN_VALUES[$id]=$value
+    _tsm_guard_dropin_src_note "$id" 0
   fi
   return 0
 }
@@ -2207,6 +2810,7 @@ _tsm_guard_dropin_collect_entry() { # section key value [kind]
 # 由调用方在 collect 前跳过，不读内容。
 _tsm_guard_dropin_collect() { # conf 文件 [kind]
   local conf=$1 kind=${2:-type}
+  _TSM_GUARD_DROPIN_FILE=$conf
   local line trimmed section="" key value first=1
   local logical="" have_logical=0
   [[ -f $conf && -r $conf ]] || return 1
@@ -2305,24 +2909,33 @@ _tsm_guard_dropin_collect() { # conf 文件 [kind]
 
 # 合并状态判定：返回 0=危险，1=安全。
 _tsm_guard_dropin_evaluate() { # kind
-  local kind=${1:-type} id meta section key value
-  ((_TSM_GUARD_DROPIN_UNKNOWN)) && return 0
-  ((_TSM_GUARD_DROPIN_EXEC_SEEN)) && return 0
-  ((${#_TSM_GUARD_DROPIN_VALUES[@]} == 0)) && return 1
+  local kind=${1:-type} id meta section key value found=1
+  # 多毒全报（第二十七轮低危）：未知键/Exec 已在 collect
+  # 时 note，此处不短路，继续逐键收集其余危险值。
+  ((_TSM_GUARD_DROPIN_UNKNOWN)) && found=0
+  ((_TSM_GUARD_DROPIN_EXEC_SEEN)) && found=0
+  if ((${#_TSM_GUARD_DROPIN_VALUES[@]} == 0)); then
+    return $found
+  fi
   for id in "${!_TSM_GUARD_DROPIN_VALUES[@]}"; do
     meta=${_TSM_GUARD_DROPIN_META[$id]}
     section=${meta%%:*}
     key=${meta#*:}
     value=${_TSM_GUARD_DROPIN_VALUES[$id]}
     if [[ -z $value ]]; then
-      _tsm_guard_dropin_empty_value_safe "$section" "$key" ||
-        return 0
+      if ! _tsm_guard_dropin_empty_value_safe "$section" "$key"; then
+        _tsm_guard_poison_note "${_TSM_GUARD_DROPIN_SRC[$id]:-${_TSM_GUARD_DROPIN_FILE:-未知文件}} [$section] $key=（空值重置不安全）"
+        found=0
+      fi
       continue
     fi
-    _tsm_guard_type_dropin_value_safe "$section" "$key" \
-      "$value" "$kind" || return 0
+    if ! _tsm_guard_type_dropin_value_safe "$section" "$key" \
+        "$value" "$kind"; then
+      _tsm_guard_poison_note "${_TSM_GUARD_DROPIN_SRC[$id]:-${_TSM_GUARD_DROPIN_FILE:-未知文件}} [$section] $key=$value"
+      found=0
+    fi
   done
-  return 1
+  return $found
 }
 
 # 单文件核对（兼容既有调用与测试）：信任检查 + 收集 + 判定。
@@ -2330,9 +2943,15 @@ _tsm_guard_dropin_evaluate() { # kind
 _tsm_guard_dropin_dangerous() { # conf 文件 [kind]
   local conf=$1 kind=${2:-type}
   _tsm_guard_dropin_reset
-  _tsm_guard_global_file_trusted "$conf" || return 0
+  if ! _tsm_guard_global_file_trusted "$conf"; then
+    _tsm_guard_poison_note "$conf（属主/mode/符号链接不信任）"
+    return 0
+  fi
   ((_TSM_GUARD_GLOBAL_FILE_MASKED)) && return 1
-  _tsm_guard_dropin_collect "$conf" || return 0
+  if ! _tsm_guard_dropin_collect "$conf"; then
+    _tsm_guard_poison_note "$conf（格式异常或未知键，fail-closed）"
+    return 0
+  fi
   _tsm_guard_dropin_evaluate "$kind"
 }
 
@@ -2379,9 +2998,40 @@ $(_tsm_guard_systemd_prod_search_dirs)"
   return 1
 }
 
+# 依赖/Unit 值判定前 C 转义解码（第二十三轮中危
+# 4）：Wants=emergency\.target、
+# Unit=tsm-guard-rollback\.service 等形态 systemd
+# 去转义后即冲突/本项目 unit，字面判定不命中假
+# 绿。与 Exec/Environment 同口径解码；无反斜杠
+# 原样返回（热路径不加开销）。
+_tsm_guard_dep_value_decode() { # 值
+  local value=$1 dq='"' sq="'"
+  # 引号依赖统一（第二十四轮中低）：Wants="emergency.target"
+  # 在 target 层此前不命中、通用触发路径剥引号命中，
+  # 两路径口径不一。systemd 依赖名不认引号包裹为
+  # 合法名，但 fail-closed 方向统一剥引号判定，
+  # 与 Exec token 判定同口径，不放行引号形态。
+  value=${value//$dq/}
+  value=${value//$sq/}
+  case $value in
+    *\\*) ;;
+    *) printf '%s' "$value"; return 0 ;;
+  esac
+  value=$(_tsm_guard_c_unescape "$value")
+  # \. \- 一类转义 c_unescape 按未知转义保留反斜杠，
+  # 依赖名判定须再剥掉 token 构成字符前的反斜杠
+  # （emergency\.target 去转义即 emergency.target）。
+  while [[ $value =~ \\([A-Za-z0-9_.-]) ]]; do
+    value=${value//"\\${BASH_REMATCH[1]}"/${BASH_REMATCH[1]}}
+  done
+  printf '%s' "$value"
+}
+
 # unit 名是否本项目 unit 名（含 window transient 名）。
 _tsm_guard_name_is_tsm_unit() { # unit 名
-  case $1 in
+  local name
+  name=$(_tsm_guard_dep_value_decode "$1")
+  case $name in
     tsm-guard-rollback.service|tsm-guard-rollback.timer|\
     tsm-guard-rollback.socket|tsm-guard-rollback.path|\
     tsm-guard-rollback-window-*.service|\
@@ -2443,11 +3093,127 @@ _tsm_guard_name_is_own_window_unit() { # unit 名
   [[ $1 =~ ^tsm-guard-rollback-window-[0-9]+-[0-9]+(-retry)?\.(service|timer)$ ]]
 }
 
+# 自有 transient ExecStart 精确形状（第二十三轮中危
+# 5 + 第二十四轮 M1）：只提及 manager/bootcheck 不
+# 证明会跑，赋值只认名字不认值同样不证明——
+# PATH=/tmp/evil:/usr/bin 裸 bash、TSM_STATE 指向
+# 他处、TSM_TEST_MODE 任意值、/tmp/evil/env|bash、
+# 任意路径同名 manager 此前照豁免。只认武装命令
+# 本身：/usr/bin/env -i + 与当前配置逐项相等且
+# 齐全的赋值集（PATH 钉死集/HOME=/root/TSM_* 与
+# 当前全局值比对/TSM_TEST_MODE 仅测试模式且为 1）
+# + bash（裸名经钉死 PATH 解析，或钉死目录内
+# 绝对路径）+ $TSM_SCRIPTS_DIR 下 tvm/tsm-manager.sh
+# + 末 token _guard-bootcheck 且其后无参数。无 env
+# 形态（裸 bash 吃 unit 环境 PATH）不再豁免。
+_tsm_guard_own_execstart_shape() { # 已解码展开的 ExecStart 值
+  # 第二十五轮中危 1：systemd 写 transient unit 时 ExecStart
+  # 序列化为 @/usr/bin/env "/usr/bin/env" "-i" "PATH=..." ...
+  # （@ 前缀 + argv0 重复 + 逐 arg 双引号），与武装命令的
+  # 裸形态不同。此前只认裸形态，真机武装产物豁免恒失败、
+  # confirm 恒判 poison（误拒面高危）。解析器按 systemd
+  # argv 语义分词（双引号/单引号包裹、反斜杠转义），剥 @
+  # 前缀与重复 argv0 后，argv 与生成命令逐项比对，值钉死
+  # 口径不放宽：任一 arg 值不符仍不豁免。
+  local -a tokens=()
+  local token name value i n expected
+  local -A seen=()
+  local raw=$1 len=${#1} ch cur="" in_q="" have=0
+  for ((i = 0; i < len; i++)); do
+    ch=${raw:i:1}
+    if [[ -n $in_q ]]; then
+      if [[ $ch == "$in_q" ]]; then
+        in_q=""
+      elif [[ $ch == '\' && $in_q == '"' ]] && ((i + 1 < len)); then
+        i=$((i + 1)); cur+=${raw:i:1}
+      else
+        cur+=$ch
+      fi
+      have=1
+      continue
+    fi
+    case $ch in
+      '"'|"'") in_q=$ch; have=1 ;;
+      '\')
+        if ((i + 1 < len)); then i=$((i + 1)); cur+=${raw:i:1}; have=1; fi ;;
+      ' '|$'\t')
+        if ((have)); then tokens+=("$cur"); cur=""; have=0; fi ;;
+      *) cur+=$ch; have=1 ;;
+    esac
+  done
+  [[ -z $in_q ]] || return 1
+  ((have)) && tokens+=("$cur")
+  # @ 前缀（argv0 显式形态）与紧随的重复 argv0 剥除：
+  # 仅当第二 token 与剥 @ 后的第一 token 逐字相等才剥，
+  # 不把任意第二参数当 argv0 吞掉。
+  if [[ ${tokens[0]:-} == @* ]]; then
+    # @ 语义（第二十六轮中危 1）：第二 token 作 argv0
+    # 不进 argv。无重复 argv0 时 -i 被吞作 argv0，env
+    # 收不到 -i、环境不清空——此前剥 @ 后按裸形态判
+    # 自有是假绿。@ 形态必须带逐字重复 argv0，否则拒。
+    tokens[0]=${tokens[0]#@}
+    if ((${#tokens[@]} >= 2)) && [[ ${tokens[1]} == "${tokens[0]}" ]]; then
+      tokens=("${tokens[0]}" "${tokens[@]:2}")
+    else
+      return 1
+    fi
+  fi
+  n=${#tokens[@]}
+  ((n >= 6)) || return 1
+  [[ ${tokens[n-1]} == _guard-bootcheck ]] || return 1
+  case ${tokens[n-2]} in
+    "$TSM_SCRIPTS_DIR/tvm-manager.sh"|\
+    "$TSM_SCRIPTS_DIR/tsm-manager.sh") ;;
+    *) return 1 ;;
+  esac
+  case ${tokens[n-3]} in
+    bash|/usr/local/sbin/bash|/usr/local/bin/bash|\
+    /usr/sbin/bash|/usr/bin/bash|/sbin/bash|/bin/bash) ;;
+    *) return 1 ;;
+  esac
+  [[ ${tokens[0]} == /usr/bin/env ]] || return 1
+  [[ ${tokens[1]} == -i ]] || return 1
+  # 赋值集与生成器全集逐项相等（顺序不敏感、禁重复、
+  # 禁缺项多项）：缺 TSM_STATE 时 bootcheck 看默认
+  # 状态目录，与当前锁状态脱节，不算自有形态。
+  local -a want=(
+    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    "HOME=/root"
+    "TSM_STATE=$TSM_STATE"
+    "TSM_CONF=$TSM_CONF"
+    "TSM_LOG=$TSM_LOG"
+    "TSM_LOCK=$TSM_LOCK"
+    "TSM_GUARD_STATE=$TSM_GUARD_STATE"
+    "TSM_FW_SNAPSHOT=$TSM_FW_SNAPSHOT"
+    "TSM_TRUST_FILE=$TSM_TRUST_FILE"
+  )
+  if tsm_test_mode; then
+    want+=("TSM_TEST_MODE=1")
+  fi
+  ((n - 5 == ${#want[@]})) || return 1
+  for ((i = 2; i < n - 3; i++)); do
+    [[ ${tokens[i]} == *=* ]] || return 1
+    name=${tokens[i]%%=*}
+    [[ -z ${seen[$name]+x} ]] || return 1
+    seen[$name]=1
+    local found=0
+    for expected in "${want[@]}"; do
+      [[ ${tokens[i]} == "$expected" ]] && found=1
+    done
+    ((found)) || return 1
+  done
+  return 0
+}
+
 _tsm_guard_own_transient_window() { # 目录 unit 名 文件
+  # 清上一个文件的 User/Group 上下文（第二十六轮低危）：
+  # 本函数 User 白名单只有 ''|root|0，%u 应展开 root。
+  _TSM_GUARD_CTX_USER=""
+  _TSM_GUARD_CTX_GROUP=""
   local dir=$1 base=$2 file=${3:-$1/$2}
   local line trimmed section="" logical="" have_logical=0
   local key value token expanded nlink
-  local exec_start_seen=0
+  local exec_start_seen=0 on_active_seen=0 ms
   _tsm_guard_dir_is_transient "$dir" || return 1
   _tsm_guard_name_is_own_window_unit "$base" || return 1
   [[ -f $file && ! -L $file && -r $file ]] || return 1
@@ -2503,6 +3269,7 @@ _tsm_guard_own_transient_window() { # 目录 unit 名 文件
         for token in $expanded; do
           token=${token#\"} token=${token%\"}
           token=${token#\'} token=${token%\'}
+          token=$(_tsm_guard_dep_value_decode "$token")
           [[ $token == "${base%.timer}.service" ]] ||
             return 1
         done
@@ -2520,14 +3287,9 @@ _tsm_guard_own_transient_window() { # 目录 unit 名 文件
       Unit:Wants|Unit:Requires|Unit:Requisite|\
       Unit:BindsTo|Unit:Upholds|Unit:PartOf|\
       Unit:ConsistsOf|Unit:OnFailure|Unit:OnSuccess)
-        expanded=$(_tsm_guard_specifier_expand \
-          "$value" "$base" "unitbody:$base")
-        for token in $expanded; do
-          token=${token#\"} token=${token%\"}
-          token=${token#\'} token=${token%\'}
-          _tsm_guard_name_is_tsm_unit "$token" &&
-            return 1
-        done
+        # 武装形态无任何依赖键；任一非空依赖
+        # （含指向冲突 unit）都不豁免。
+        [[ -z ${value//[[:space:]]/} ]] || return 1
         ;;
       Service:Exec*|Socket:Exec*|Mount:Exec*|Swap:Exec*)
         expanded=$(_tsm_guard_c_unescape "$value")
@@ -2537,27 +3299,178 @@ _tsm_guard_own_transient_window() { # 目录 unit 名 文件
         if [[ $expanded =~ (^|[^A-Za-z0-9_.-])_guard-rollback([^A-Za-z0-9_.-]|$) ]]; then
           return 1
         fi
-        if [[ $section:$key == Service:ExecStart ]]; then
-          [[ $base == *.service ]] || return 1
-          # 自有形态：tvm-manager.sh（兼容 tsm-manager.sh）+ _guard-bootcheck
-          # 独立 token，缺一不豁免
-          case $expanded in
-            *tvm-manager.sh*|*tsm-manager.sh*) ;;
-            *) return 1 ;;
-          esac
-          [[ $expanded =~ (^|[^A-Za-z0-9_.-])_guard-bootcheck([^A-Za-z0-9_.-]|$) ]] ||
-            return 1
-          exec_start_seen=1
-        elif [[ $base == *.timer ]]; then
-          # timer 本体不该有 Exec 触发键
-          _tsm_guard_exec_refs_bootcheck "$expanded" &&
-            return 1
+        # ExecStart 之外任一 Exec*（ExecStartPre=
+        # /bin/false 等）都不是武装形态，不豁免
+        # （第二十三轮中危 5）。
+        [[ $section:$key == Service:ExecStart ]] ||
+          return 1
+        [[ $base == *.service ]] || return 1
+        # 空 ExecStart= 是 systemd 序列化 transient 时的
+        # 重置行（第二十五轮中危 1）：清空先前列表本身
+        # 不执行任何东西，后随的精确形态行才算数；只有
+        # 空行时 exec_start_seen 仍为 0、末尾判定拒绝。
+        if [[ -z ${value//[[:space:]]/} ]]; then
+          # 空行只许在自有行之前（序列化重置形态）；
+          # 精确行之后空 ExecStart= 清空命令列表，
+          # unit 无命令可跑，不豁免（第二十六轮中危 1）。
+          ((exec_start_seen == 0)) || return 1
+          continue
         fi
+        ((exec_start_seen == 0)) || return 1
+        _tsm_guard_own_execstart_shape "$expanded" ||
+          return 1
+        exec_start_seen=1
+        ;;
+      Unit:Description|Unit:Documentation|\
+      Unit:CollectMode)
+        ;;
+      Unit:StartLimitIntervalSec)
+        [[ $value == 0 ]] || return 1
+        ;;
+      Service:Type)
+        case $value in exec|oneshot|simple) ;; *) return 1 ;; esac
+        ;;
+      Service:TimeoutStartSec)
+        # 序列化等价形态（300/300s/5min/5 minutes）同认
+        ms=$(_tsm_guard_duration_ms "$value") || return 1
+        [[ $ms == 300000 ]] || return 1
+        ;;
+      Service:Restart)
+        [[ $value == on-failure ]] || return 1
+        ;;
+      Service:RestartSec)
+        ms=$(_tsm_guard_duration_ms "$value") || return 1
+        case $ms in 30000|60000) ;; *) return 1 ;; esac
+        ;;
+      Service:RestartSteps)
+        [[ $value == 6 ]] || return 1
+        ;;
+      Service:RestartMaxDelaySec)
+        ms=$(_tsm_guard_duration_ms "$value") || return 1
+        [[ $ms == 3600000 ]] || return 1
+        ;;
+      Service:RestartPreventExitStatus)
+        [[ $value == 2 ]] || return 1
+        ;;
+      Service:User|Service:Group)
+        case $value in ''|root|0) ;; *) return 1 ;; esac
+        ;;
+      Service:RemainAfterExit)
+        case $value in yes|true|on|1|no|false|off|0) ;;
+          *) return 1 ;; esac
+        ;;
+      Timer:OnActiveSec)
+        # 第二十四轮 M1：无 On* 键的 timer 永不触发、
+        # OnActiveSec=999d 等于永不回滚，此前照豁免。
+        # 须恰出现一次且有界（确认窗口上限 86400s）。
+        [[ $base == *.timer ]] || return 1
+        ((on_active_seen == 0)) || return 1
+        ms=$(_tsm_guard_duration_ms "$value") || return 1
+        ((ms >= 1000 && ms <= 86400000)) || return 1
+        on_active_seen=1
+        ;;
+      Timer:AccuracySec)
+        ms=$(_tsm_guard_duration_ms "$value") || return 1
+        [[ $ms == 1000 ]] || return 1
+        ;;
+      Timer:RandomizedDelaySec)
+        ms=$(_tsm_guard_duration_ms "$value") || return 1
+        [[ $ms == 0 ]] || return 1
+        ;;
+      Timer:RemainAfterElapse|Timer:WakeSystem)
+        case $value in no|false|off|0) ;; *) return 1 ;; esac
+        ;;
+      Unit:SourcePath)
+        # 信息性路径，systemd 序列化 transient 时可能写；
+        # 不改变触发/执行语义。
+        [[ $value == /* ]] || return 1
+        ;;
+      Unit:DefaultDependencies)
+        # 只认开启（默认）：关闭会改排序/依赖语义，不豁免。
+        case $value in yes|true|on|1) ;; *) return 1 ;; esac
+        ;;
+      Unit:RefuseManualStart|Unit:RefuseManualStop)
+        # 只挡手动 start/stop，不挡 timer 触发与开机拉起。
+        case $value in yes|true|on|1|no|false|off|0) ;; *) return 1 ;; esac
+        ;;
+      Service:Slice)
+        # 只认默认 slice：自定义 slice 的资源上限未经核对。
+        case $value in system.slice|-.slice) ;; *) return 1 ;; esac
+        ;;
+      Service:WorkingDirectory)
+        # manager 不依赖 cwd（路径全绝对）；只认 / 与 /root，
+        # 其他目录可能不存在致 unit 起不来。
+        case $value in /|/root) ;; *) return 1 ;; esac
+        ;;
+      Service:Environment)
+        # env -i 已剥离继承环境；此处仍逐项钉死：只许与
+        # 生成全集逐字相等的赋值（PATH/HOME/TSM_*），
+        # LD_*/BASH_ENV 等加载器/注入变量一律不豁免。
+        local _env_ok=1 _tok
+        for _tok in $value; do
+          _tok=${_tok#\"}; _tok=${_tok%\"}
+          case $_tok in
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"|\
+            "HOME=/root"|"TSM_STATE=$TSM_STATE"|"TSM_CONF=$TSM_CONF"|\
+            "TSM_LOG=$TSM_LOG"|"TSM_LOCK=$TSM_LOCK"|\
+            "TSM_GUARD_STATE=$TSM_GUARD_STATE"|\
+            "TSM_FW_SNAPSHOT=$TSM_FW_SNAPSHOT"|\
+            "TSM_TRUST_FILE=$TSM_TRUST_FILE") ;;
+            *) _env_ok=0 ;;
+          esac
+        done
+        ((_env_ok)) || return 1
+        ;;
+      Service:Nice)
+        # 正 Nice 降优先级可在竞争时拖慢回滚判定；只认 <=0。
+        [[ $value =~ ^-?[0-9]+$ ]] && ((10#${value#-} <= 20)) &&
+          [[ $value != [1-9]* ]] || return 1
+        ;;
+      Service:CPUWeight|Service:IOWeight)
+        # 权重低于默认 100 可在竞争时饿死 bootcheck。
+        [[ $value =~ ^[0-9]+$ ]] && ((10#$value >= 100)) || return 1
+        ;;
+      Service:StandardOutput|Service:StandardError)
+        # 只认不阻塞去向：journal/null/inherit；file:/tty/
+        # socket 形态可阻塞或失败。
+        case $value in journal|null|inherit|journal+console) ;; *) return 1 ;; esac
+        ;;
+      Service:SyslogIdentifier|Service:LogLevelMax)
+        [[ $value =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+        ;;
+      Service:KillMode)
+        # none 会留子进程脱离监管；只认整组/主进程终止语义。
+        case $value in control-group|process|mixed) ;; *) return 1 ;; esac
+        ;;
+      Service:TimeoutStopSec)
+        ms=$(_tsm_guard_duration_ms "$value") || return 1
+        ((ms >= 10000)) || return 1
+        ;;
+      Install:WantedBy)
+        # 文件内容本身不建 enable 链接；只认与 unit 类型
+        # 对应的默认 target，其余不豁免。
+        if [[ $base == *.timer ]]; then
+          [[ $value == timers.target ]] || return 1
+        else
+          [[ $value == multi-user.target ]] || return 1
+        fi
+        ;;
+      *)
+        # 形状表外一律不豁免（第二十三轮中危 5）：
+        # Condition*/Assert* 使 unit 永不运行、
+        # User=nobody 无权限、timer 延迟键
+        # （OnBootSec/OnCalendar 等）、Environment
+        # 注入、沙箱/命名空间键等只证明提及不证明
+        # 会跑。真 transient 多出表外键时豁免失败
+        # 走 poison 降级（fail-closed），不假绿。
+        return 1
         ;;
     esac
   done < <(cat -- "$file" 2>/dev/null; printf '\n')
   if [[ $base == *.service ]]; then
     ((exec_start_seen)) || return 1
+  else
+    ((on_active_seen)) || return 1
   fi
   return 0
 }
@@ -2845,6 +3758,45 @@ _tsm_guard_specifier_expand() { # 值 unit 名 作用域
         ;;
       ambiguous:f) repl=/_guard-bootcheck ;;
       ambiguous:j|ambiguous:J) repl=x ;;
+      *:u)
+        # %u/%g/%h 语义修正（第二十八轮中低）：
+        # systemd specifier 的 %u/%g/%h 是运行
+        # manager 的用户/组/家目录，system manager
+        # 恒为 root，与 service 的 User=/Group=
+        # 无关。此前按合并 User 展开把普通 unit
+        # 的 %u 误报克隆毒化。service 身份只影响
+        # $USER/$HOME 环境变量（另行合成判定）。
+        repl=root
+        ;;
+      *:g)
+        repl=root
+        ;;
+      *:q)
+        # pretty hostname 可任意设置（hostnamectl set-hostname
+        # --pretty），仍保留候选组合（第二十四轮 M3）。
+        repl='_guard-bootcheck tsm-guard-rollback'
+        ;;
+      *:H|*:l|*:s)
+        # %H/%l 主机名由 DNS/内核主机名决定、%s 为用户
+        # shell 路径（root 为 /bin/bash 类），均不可能
+        # 等于候选 token，取中性值消普通 unit 误报
+        # （第二十五轮中危 2）。
+        repl=x
+        ;;
+      concrete:d)
+        # %d credentials 目录含完整 unit 名
+        # （/run/credentials/<unit>，第二十四轮 M3）
+        repl=/run/credentials/$unit
+        ;;
+      template:d)
+        repl=/run/credentials/$prefix@x.$ext
+        ;;
+      prefix:d|ambiguous:d)
+        repl='/run/credentials/_guard-bootcheck.service /run/credentials/tsm-guard-rollback.service'
+        ;;
+      *:h)
+        repl=/root
+        ;;
       *) repl=x ;;
     esac
     out+=$repl
@@ -2921,18 +3873,191 @@ _tsm_guard_exec_refs_bootcheck() { # Exec* 值
 _TSM_GUARD_EXEC_CTX_UNIT=""
 _TSM_GUARD_EXEC_CTX_KIND=""
 _TSM_GUARD_EXEC_CTX_SCOPE=""
+_TSM_GUARD_CTX_USER=""
+_TSM_GUARD_CTX_GROUP=""
 _TSM_GUARD_EXEC_EXPAND_BUDGET=0
 
+_TSM_GUARD_ENV_REGISTRY_OVERFLOW=0
 _tsm_guard_env_registry_reset() {
   unset _TSM_GUARD_ENV_REGISTRY
   declare -gA _TSM_GUARD_ENV_REGISTRY=()
+  unset _TSM_GUARD_IDENTITY_REGISTRY
+  declare -gA _TSM_GUARD_IDENTITY_REGISTRY=()
+  unset _TSM_GUARD_ALIAS_UNITS
+  declare -gA _TSM_GUARD_ALIAS_UNITS=()
+  _TSM_GUARD_ALIAS_COUNT=0
+  _TSM_GUARD_ENV_REGISTRY_OVERFLOW=0
+}
+
+# 身份注册表（第二十七轮中危 1）：%u/%g/%h 与
+# $USER/$HOME 的展开值由合并后 unit 的 User=/Group=
+# 决定，本体 Exec 用 %u、drop-in 里 User=_guard-
+# bootcheck（或反之、类型层/前缀/模板层同理）时
+# 单文件上下文展开为 root 漏检克隆。User/Group 按
+# 作用域（unitbody/unitdropin/type）注册，判定前
+# 按合并语义收集候选集（层内赢家不逐项建模，与
+# Environment 候选同口径 fail-closed）再展开。
+# alias 身份合并（第二十八轮中低）：unit 别名
+# （symlink alias.service -> evil.service 或
+# [Install] Alias=）与规范名是同一 unit，drop-in
+# 可写在别名名下、本体 Exec 在规范名下（或反之），
+# 身份/环境候选须按别名相关集合并，不按字面
+# unit 名切分漏检。映射由预收集扫描建立。
+_tsm_guard_alias_link() { # unitA unitB
+  local a=$1 b=$2
+  [[ -n $a && -n $b && $a != "$b" ]] || return 0
+  declare -p _TSM_GUARD_ALIAS_UNITS >/dev/null 2>&1 ||
+    _tsm_guard_env_registry_reset
+  _TSM_GUARD_ALIAS_COUNT=1
+  case " ${_TSM_GUARD_ALIAS_UNITS[$a]:-} " in
+    *" $b "*) ;;
+    *) _TSM_GUARD_ALIAS_UNITS[$a]+="${_TSM_GUARD_ALIAS_UNITS[$a]:+ }$b" ;;
+  esac
+  case " ${_TSM_GUARD_ALIAS_UNITS[$b]:-} " in
+    *" $a "*) ;;
+    *) _TSM_GUARD_ALIAS_UNITS[$b]+="${_TSM_GUARD_ALIAS_UNITS[$b]:+ }$a" ;;
+  esac
+}
+_tsm_guard_related_units() { # unit：输出自身+别名（空格分隔）
+  local unit=$1 out=$1 rel
+  # 快路径：无别名时不展开（扫描热路径，性能）
+  if [[ ${_TSM_GUARD_ALIAS_COUNT:-0} == 0 ]]; then
+    printf '%s' "$out"; return 0
+  fi
+  for rel in ${_TSM_GUARD_ALIAS_UNITS[$unit]:-}; do
+    case " $out " in
+      *" $rel "*) ;;
+      *) out+=" $rel" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+_tsm_guard_identity_register() { # 作用域 User|Group 值 文件
+  # 按文件记账：同文件重解析（内容已改）覆盖旧值，
+  # 不让已删除的克隆身份在注册表残留误报；同文件
+  # 多行 User= 以最后一行为准（systemd 标量语义）。
+  local key=$1$'\x1f'$2$'\x1f'${4:-} value=$3
+  [[ -n $value ]] || return 0
+  declare -p _TSM_GUARD_IDENTITY_REGISTRY >/dev/null 2>&1 ||
+    _tsm_guard_env_registry_reset
+  if [[ -z ${_TSM_GUARD_IDENTITY_REGISTRY[$key]+x} ]] &&
+     ((${#_TSM_GUARD_IDENTITY_REGISTRY[@]} >= 16384)); then
+    _TSM_GUARD_ENV_REGISTRY_OVERFLOW=1
+    return 0
+  fi
+  _TSM_GUARD_IDENTITY_REGISTRY[$key]=$value
+}
+
+# 合并身份候选：unit/kind/scope 上下文下全部层
+# （类型层、精确/前缀/模板 drop-in、本体/模板本体）
+# 的 User 或 Group 值，空格分隔输出；无赋值输出空。
+# unit 为空/前缀/模板形态（类型层 Exec 作用于全部
+# unit）时枚举注册表中匹配的 unit 作用域，与
+# Environment 候选同口径。
+_tsm_guard_identity_candidates() { # unit kind scope User|Group
+  local unit=$1 kind=$2 scope=$3 key_name=$4
+  local -a scopes=()
+  local prefix_base template="" ext="" key scoped_unit
+  declare -p _TSM_GUARD_IDENTITY_REGISTRY >/dev/null 2>&1 ||
+    return 0
+  case $kind in
+    service|socket|mount|swap)
+      scopes+=("type:$kind")
+      ext=$kind
+      ;;
+    *)
+      scopes+=(type:service type:socket type:mount type:swap)
+      ;;
+  esac
+  case $scope in
+    type:*|unitdropin:*|unitbody:*) scopes+=("$scope") ;;
+  esac
+  if [[ -n $unit ]]; then
+    local rel_unit
+    for rel_unit in $(_tsm_guard_related_units "$unit"); do
+      scopes+=("unitdropin:$rel_unit" "unitbody:$rel_unit")
+      while IFS= read -r prefix_base; do
+        [[ -n $prefix_base ]] &&
+          scopes+=("unitdropin:$prefix_base")
+      done <<<"$(_tsm_guard_unit_prefix_bases "$rel_unit")"
+      case $rel_unit in
+        *@*.*)
+          template=${rel_unit%%@*}@.${rel_unit##*.}
+          scopes+=("unitdropin:$template" "unitbody:$template")
+          ;;
+      esac
+    done
+    ext=${unit##*.}
+  fi
+  case $unit in
+    ''|*-.service|*-.socket|*-.mount|*-.swap|\
+    *@.service|*@.socket|*@.mount|*@.swap)
+      for key in "${!_TSM_GUARD_IDENTITY_REGISTRY[@]}"; do
+        key=${key%%$'\x1f'*}
+        case $key in
+          unitdropin:*|unitbody:*) ;;
+          *) continue ;;
+        esac
+        scoped_unit=${key#*:}
+        if [[ -n $ext && ${scoped_unit##*.} != "$ext" ]]; then
+          continue
+        fi
+        case $unit in
+          '') ;;
+          *@.service|*@.socket|*@.mount|*@.swap)
+            case $scoped_unit in
+              "${unit%%@*}"@*".${unit##*.}") ;;
+              *) continue ;;
+            esac
+            ;;
+          *)
+            case $scoped_unit in
+              "${unit%-.*}"-*".${unit##*.}") ;;
+              *) continue ;;
+            esac
+            ;;
+        esac
+        scopes+=("$key")
+      done
+      ;;
+  esac
+  local out="" value reg_key scope_prefix
+  local -A seen=()
+  for key in "${scopes[@]}"; do
+    scope_prefix=$key$'\x1f'$key_name$'\x1f'
+    for reg_key in "${!_TSM_GUARD_IDENTITY_REGISTRY[@]}"; do
+      case $reg_key in
+        "$scope_prefix"*) ;;
+        *) continue ;;
+      esac
+      value=${_TSM_GUARD_IDENTITY_REGISTRY[$reg_key]}
+      [[ -n $value ]] || continue
+      [[ -z ${seen[v$value]+x} ]] || continue
+      seen[v$value]=1
+      out+="${out:+ }$value"
+    done
+  done
+  printf '%s' "$out"
 }
 
 _tsm_guard_env_registry_add() { # 来源 作用域 变量名 值 标记
   local key=$1$'\x1f'$2$'\x1f'$3 stored=$5$4
   declare -p _TSM_GUARD_ENV_REGISTRY >/dev/null 2>&1 ||
     _tsm_guard_env_registry_reset
+  # 注册上限（第二十三轮低危）：EnvironmentFile 可
+  # 塞海量赋值撑爆内存/拖慢扫描。键数/单键值数
+  # 超限置 overflow，Exec 判定 fail-closed，不
+  # 静默丢弃后假绿。
+  if ((${#_TSM_GUARD_ENV_REGISTRY[@]} >= 16384)); then
+    _TSM_GUARD_ENV_REGISTRY_OVERFLOW=1
+    return 0
+  fi
   if [[ -n ${_TSM_GUARD_ENV_REGISTRY[$key]+x} ]]; then
+    if ((${#_TSM_GUARD_ENV_REGISTRY[$key]} >= 65536)); then
+      _TSM_GUARD_ENV_REGISTRY_OVERFLOW=1
+      return 0
+    fi
     case $'\x1f'${_TSM_GUARD_ENV_REGISTRY[$key]}$'\x1f' in
       *$'\x1f'"$stored"$'\x1f'*) return 0 ;;
     esac
@@ -3390,19 +4515,22 @@ _tsm_guard_env_candidates() { # 变量名
       ;;
   esac
   if [[ -n $unit ]]; then
-    g1+=("unitdropin:$unit")
-    g2+=("unitbody:$unit")
-    while IFS= read -r prefix_base; do
-      [[ -n $prefix_base ]] &&
-        g1+=("unitdropin:$prefix_base")
-    done <<<"$(_tsm_guard_unit_prefix_bases "$unit")"
-    case $unit in
-      *@*.*)
-        template=${unit%%@*}@.${unit##*.}
-        g1+=("unitdropin:$template")
-        g2+=("unitbody:$template")
-        ;;
-    esac
+    local rel_unit
+    for rel_unit in $(_tsm_guard_related_units "$unit"); do
+      g1+=("unitdropin:$rel_unit")
+      g2+=("unitbody:$rel_unit")
+      while IFS= read -r prefix_base; do
+        [[ -n $prefix_base ]] &&
+          g1+=("unitdropin:$prefix_base")
+      done <<<"$(_tsm_guard_unit_prefix_bases "$rel_unit")"
+      case $rel_unit in
+        *@*.*)
+          template=${rel_unit%%@*}@.${rel_unit##*.}
+          g1+=("unitdropin:$template")
+          g2+=("unitbody:$template")
+          ;;
+      esac
+    done
     ext=${unit##*.}
   fi
   # unit 为空/前缀/模板形态：枚举匹配的 unit 作用域
@@ -3444,7 +4572,65 @@ _tsm_guard_env_candidates() { # 变量名
       done
       ;;
   esac
-  local layer src_kind
+  # systemd 自设变量建模（第二十四轮 M3）：目录变量
+  # 值由 unit 名派生（$STATE_DIRECTORY=/var/lib/<前缀>、
+  # $CREDENTIALS_DIRECTORY=/run/credentials/<unit> 等），
+  # $USER/$LOGNAME/$HOME/$SHELL 与 %u/%h/%s 同源。
+  # 注册表无赋值时此前保留字面引用不命中，克隆 unit
+  # ExecStart=/opt/evil.sh $STATE_DIRECTORY 假绿。
+  # 合成候选与注册表候选并列输出（systemd 自设值
+  # 不被 Environment 覆盖的口径从严，候选全集判定）。
+  local synth=""
+  case $name in
+    CREDENTIALS_DIRECTORY|STATE_DIRECTORY|RUNTIME_DIRECTORY|\
+    CACHE_DIRECTORY|LOGS_DIRECTORY|CONFIGURATION_DIRECTORY)
+      local dir_root dir_name
+      case $name in
+        CREDENTIALS_DIRECTORY) dir_root=/run/credentials ;;
+        STATE_DIRECTORY) dir_root=/var/lib ;;
+        RUNTIME_DIRECTORY) dir_root=/run ;;
+        CACHE_DIRECTORY) dir_root=/var/cache ;;
+        LOGS_DIRECTORY) dir_root=/var/log ;;
+        CONFIGURATION_DIRECTORY) dir_root=/etc ;;
+      esac
+      case $unit in
+        ''|*-.service|*-.socket|*-.mount|*-.swap|\
+        *@.service|*@.socket|*@.mount|*@.swap)
+          if [[ $name == CREDENTIALS_DIRECTORY ]]; then
+            synth="$dir_root/_guard-bootcheck.service $dir_root/tsm-guard-rollback.service"
+          else
+            synth="$dir_root/_guard-bootcheck $dir_root/tsm-guard-rollback"
+          fi
+          ;;
+        *)
+          if [[ $name == CREDENTIALS_DIRECTORY ]]; then
+            dir_name=$unit
+          else
+            dir_name=${unit%.*}
+            dir_name=${dir_name%%@*}
+          fi
+          synth=$dir_root/$dir_name
+          ;;
+      esac
+      ;;
+    USER|LOGNAME|HOME)
+      # 同文件 User 已知才合成（未知时 $HOME 等是
+      # 普通 unit 合法形态，候选组合会恒误报；User
+      # 在 drop-in 的形态由 %u 候选口径另行覆盖）
+      if [[ -n ${_TSM_GUARD_CTX_USER:-} ]]; then
+        if [[ $name == HOME ]]; then
+          if [[ $_TSM_GUARD_CTX_USER == root ]]; then
+            synth=/root
+          else
+            synth=/home/$_TSM_GUARD_CTX_USER
+          fi
+        else
+          synth=$_TSM_GUARD_CTX_USER
+        fi
+      fi
+      ;;
+  esac
+  local layer src_kind synth_printed=0
   for layer in 1 2 3 4 5; do
     keys=()
     case $layer in
@@ -3493,8 +4679,17 @@ _tsm_guard_env_candidates() { # 变量名
         fi
       done
     done
-    ((found)) && return 0
+    if ((found)); then
+      if [[ -n $synth && $synth_printed == 0 ]]; then
+        printf '%s\n' "$synth"
+      fi
+      return 0
+    fi
   done
+  if [[ -n $synth ]]; then
+    printf '%s\n' "$synth"
+    return 0
+  fi
   return 1
 }
 
@@ -3619,8 +4814,12 @@ _tsm_guard_unit_file_refs_tsm() { # unit/conf 文件 [kind]
   local logical="" value token have_logical=0
   local target resolved key scope ctx_unit expanded
   local -a exec_values=() exec_kinds=()
+  local -a env_deferred=() envfile_deferred=() manager_env_deferred=()
+  local -a dep_sections=() dep_keys=() dep_values=()
   scope=$(_tsm_guard_env_scope_for_file "$file" "$kind")
   ctx_unit=$(_tsm_guard_env_unit_for_file "$file")
+  _TSM_GUARD_CTX_USER=""
+  _TSM_GUARD_CTX_GROUP=""
   if [[ -L $file ]]; then
     _tsm_guard_path_refs_tsm_name "$file" && return 0
     # 指向 /dev/null 是 mask 语义，不触发任何东西
@@ -3689,35 +4888,32 @@ _tsm_guard_unit_file_refs_tsm() { # unit/conf 文件 [kind]
         if [[ $key == Service && $section != Socket ]]; then
           continue
         fi
-        # specifier 展开判定（第二十二轮 1）：
-        # Unit=%p.service / %i.service 按本 unit
-        # 名/实例展开，上下文不确定时保守候选组合
-        # 逐 token 判定
-        expanded=$(_tsm_guard_specifier_expand \
-          "$value" "$ctx_unit" "$scope")
-        for token in $expanded; do
-          token=${token#\"} token=${token%\"}
-          token=${token#\'} token=${token%\'}
-          case $token in
-            tsm-guard-rollback.service|\
-            tsm-guard-rollback-window-*.service)
-              return 0 ;;
-          esac
-        done
+        # 依赖键 specifier 展开延至全文件解析完（第二十
+        # 六轮低危）：Wants=%u.service 在 User= 行之前
+        # 此前按未知用户展开漏检，段序在 systemd 无意义。
+        dep_sections+=("$section") dep_keys+=("$key")
+        dep_values+=("$value")
         ;;
       Unit:Wants|Unit:Requires|Unit:Requisite|\
       Unit:BindsTo|Unit:Upholds|Unit:PartOf|\
-      Unit:ConsistsOf|Unit:OnFailure|Unit:OnSuccess)
-        # Wants=%p.service 一类 specifier 依赖展开
-        # 判定（第二十二轮 1）
-        expanded=$(_tsm_guard_specifier_expand \
-          "$value" "$ctx_unit" "$scope")
-        for token in $expanded; do
-          token=${token#\"} token=${token%\"}
-          token=${token#\'} token=${token%\'}
-          _tsm_guard_name_is_tsm_unit "$token" &&
-            return 0
-        done
+      Unit:ConsistsOf|Unit:OnFailure|Unit:OnSuccess|\
+      Unit:JoinsNamespaceOf)
+        dep_sections+=("$section") dep_keys+=("$key")
+        dep_values+=("$value")
+        ;;
+      Service:User|Socket:User)
+        _TSM_GUARD_CTX_USER=$(_tsm_guard_dep_value_decode "$value")
+        # 数值 0 与 root 等价（%u/%h 展开 root//root）
+        [[ $_TSM_GUARD_CTX_USER == 0 ]] && _TSM_GUARD_CTX_USER=root
+        # 跨文件合并注册（第二十七轮中危 1）
+        _tsm_guard_identity_register "$scope" User \
+          "$_TSM_GUARD_CTX_USER" "$file"
+        ;;
+      Service:Group|Socket:Group)
+        _TSM_GUARD_CTX_GROUP=$(_tsm_guard_dep_value_decode "$value")
+        [[ $_TSM_GUARD_CTX_GROUP == 0 ]] && _TSM_GUARD_CTX_GROUP=root
+        _tsm_guard_identity_register "$scope" Group \
+          "$_TSM_GUARD_CTX_GROUP" "$file"
         ;;
       Service:Environment|Socket:Environment|\
       Mount:Environment|Swap:Environment)
@@ -3730,7 +4926,7 @@ _tsm_guard_unit_file_refs_tsm() { # unit/conf 文件 [kind]
           mount:Mount|swap:Swap) ;;
           *) continue ;;
         esac
-        _tsm_guard_env_register_value "$scope" "$value" "$ctx_unit"
+        env_deferred+=("$value")
         ;;
       Service:EnvironmentFile|Socket:EnvironmentFile|\
       Mount:EnvironmentFile|Swap:EnvironmentFile)
@@ -3739,7 +4935,7 @@ _tsm_guard_unit_file_refs_tsm() { # unit/conf 文件 [kind]
           mount:Mount|swap:Swap) ;;
           *) continue ;;
         esac
-        _tsm_guard_env_register_file "$scope" "$value" "$ctx_unit"
+        envfile_deferred+=("$value")
         ;;
       Manager:DefaultEnvironment|\
       Manager:ManagerEnvironment)
@@ -3748,7 +4944,7 @@ _tsm_guard_unit_file_refs_tsm() { # unit/conf 文件 [kind]
         # [Manager] 段被 systemd 忽略，不注册。
         case $kind in
           ''|manager)
-            _tsm_guard_env_register_value manager "$value" ""
+            manager_env_deferred+=("$value")
             ;;
         esac
         ;;
@@ -3779,10 +4975,58 @@ _tsm_guard_unit_file_refs_tsm() { # unit/conf 文件 [kind]
         ;;
     esac
   done < <(cat -- "$file" 2>/dev/null; printf '\n')
+  # Environment 展开延至文件解析完（第二十四轮中低）：
+  # Environment=CMD=%u 在 User= 行之前时此前按未知
+  # 用户取候选组合误报，User= 在前则精确展开，顺序
+  # 敏感。与 Exec 判定同口径延后注册，User/Group
+  # 全文件解析完再展开（EnvironmentFile 路径 %u 同理）。
+  # 跨文件合并身份（第二十七轮中危 1）：本体/drop-in/
+  # 类型层任一文件给出的 User/Group 都参与本文件
+  # %u/%g/%h/$USER 展开，候选集空格拼接后 token
+  # 判定任一克隆身份即命中；本文件无赋值而他文件
+  # 有时同样合并，不再按未知=root 漏检。
+  local merged_user merged_group
+  merged_user=$(_tsm_guard_identity_candidates \
+    "$ctx_unit" "$kind" "$scope" User)
+  merged_group=$(_tsm_guard_identity_candidates \
+    "$ctx_unit" "$kind" "$scope" Group)
+  [[ -n $merged_user ]] && _TSM_GUARD_CTX_USER=$merged_user
+  [[ -n $merged_group ]] && _TSM_GUARD_CTX_GROUP=$merged_group
+  # 依赖键延后展开判定（见上）：CTX 已定型。
+  local dep_i
+  for ((dep_i = 0; dep_i < ${#dep_values[@]}; dep_i++)); do
+    expanded=$(_tsm_guard_specifier_expand \
+      "${dep_values[dep_i]}" "$ctx_unit" "$scope")
+    for token in $expanded; do
+      token=${token#\"} token=${token%\"}
+      token=${token#\'} token=${token%\'}
+      token=$(_tsm_guard_dep_value_decode "$token")
+      if [[ ${dep_sections[dep_i]} == Unit ]]; then
+        _tsm_guard_name_is_tsm_unit "$token" && return 0
+      else
+        case $token in
+          tsm-guard-rollback.service|\
+          tsm-guard-rollback-window-*.service)
+            return 0 ;;
+        esac
+      fi
+    done
+  done
+  local deferred_value
+  for deferred_value in "${env_deferred[@]}"; do
+    _tsm_guard_env_register_value "$scope" "$deferred_value" "$ctx_unit"
+  done
+  for deferred_value in "${envfile_deferred[@]}"; do
+    _tsm_guard_env_register_file "$scope" "$deferred_value" "$ctx_unit"
+  done
+  for deferred_value in "${manager_env_deferred[@]}"; do
+    _tsm_guard_env_register_value manager "$deferred_value" ""
+  done
   # 哨兵空行使文件以续行/注释块结尾时逻辑行照常
   # 收口判定，不吞尾行（第二十二轮 3）
   if ((${#exec_values[@]} > 0)); then
     local i
+    ((_TSM_GUARD_ENV_REGISTRY_OVERFLOW)) && return 0
     _TSM_GUARD_EXEC_CTX_UNIT=$ctx_unit
     _TSM_GUARD_EXEC_CTX_SCOPE=$scope
     for ((i = 0; i < ${#exec_values[@]}; i++)); do
@@ -3844,7 +5088,7 @@ _tsm_guard_alias_hardlink_or_copy() {
     # 同认）、name specifier（纯 %p/%N/%i 形态本体
     # 无 token 字面）、续行藏引用都须进入精确解析；
     # 预筛命中只多一次解析，不误报。
-    grep -a -q -E 'tsm-manager\.sh|_guard|tsm-guard-rollback|%[nNpPiIfFjJ]|\\(x|u|U|[0-7])|\\$|Exec[A-Za-z]*[[:space:]]*=.*\$' \
+    grep -a -q -E 'tvm-manager\.sh|tsm-manager\.sh|_guard|tsm-guard-rollback|%[A-Za-z]|\\(x|u|U|[0-7])|\\$|Exec[A-Za-z]*[[:space:]]*=.*\$' \
       -- "$file" 2>/dev/null || rc=$?
     ((rc == 1)) && return 1
   fi
@@ -3997,17 +5241,93 @@ _tsm_guard_env_precollect() { # unit_dir
   while IFS= read -r conf; do
     [[ -n $conf && -f $conf ]] && candidates+=("$conf")
   done <<<"$(_tsm_guard_manager_conf_files "$unit_dir")"
+  # alias 映射扫描（第二十八轮中低，第二十九轮
+  # 中危 1 目录优先级）：symlink 别名与 [Install]
+  # Alias= 双向建图，供身份/环境候选合并。只认
+  # 同扩展名 unit 名，且只从每个 unit 名的最高
+  # 优先级本体（winner）建图——低优先级被遮蔽的
+  # alias 不合并身份（误报面）。
+  local -A _winner=() _dir_set=()
+  local -a _check_dirs=()
+  while IFS= read -r dir; do
+    [[ -n $dir ]] || continue
+    _check_dirs+=("$dir")
+    _dir_set[$dir]=1
+    for file in "$dir"/*.service "$dir"/*.socket \
+                "$dir"/*.mount "$dir"/*.swap; do
+      [[ -e $file || -L $file ]] || continue
+      base=${file##*/}
+      [[ -n ${_winner[$base]:-} ]] || _winner[$base]=$file
+    done
+  done <<<"$(_tsm_guard_systemd_check_dirs "$unit_dir")"
+  for dir in "${_check_dirs[@]}"; do
+    for file in "$dir"/*.service "$dir"/*.socket \
+                "$dir"/*.mount "$dir"/*.swap; do
+      [[ -L $file ]] || continue
+      base=${file##*/}
+      [[ ${_winner[$base]:-} == "$file" ]] || continue
+      local _resolved _rbase _rdir
+      _resolved=$(readlink -f -- "$file" 2>/dev/null || true)
+      _rbase=${_resolved##*/}
+      _rdir=${_resolved%/*}
+      if [[ -n $_rbase && ${_rbase##*.} == "${base##*.}" &&
+            -n ${_dir_set[$_rdir]:-} &&
+            -n ${_winner[$_rbase]:-} ]]; then
+        _tsm_guard_alias_link "$base" "$_rbase"
+      fi
+    done
+  done
   ((${#candidates[@]} > 0)) || return 0
   # 预筛认 = 两侧空白与赋值行 BOM（第二十二轮 2）：
   # 本体/drop-in 赋值行带 BOM 或 Environment = 形态
   # systemd 同样解析，漏筛即赋值不注册假绿。
   matched=$(grep -a -l -E \
-    $'^[[:space:]]*(\xef\xbb\xbf[[:space:]]*)?(Environment|EnvironmentFile|DefaultEnvironment|ManagerEnvironment)(\xef\xbb\xbf)?[[:space:]]*=' \
+    $'^[[:space:]]*(\xef\xbb\xbf[[:space:]]*)?(Environment|EnvironmentFile|DefaultEnvironment|ManagerEnvironment|User|Group|Alias)(\xef\xbb\xbf)?[[:space:]]*=' \
     -- "${candidates[@]}" 2>/dev/null) || rc=$?
   if ((rc > 1)); then
     matched=$(printf '%s\n' "${candidates[@]}")
   fi
   [[ -n $matched ]] || return 0
+  # Alias= 建图只查预筛命中且为 winner 本体的文件；
+  # 解析容忍 = 两侧空白、BOM、CRLF（第二十九轮低危：
+  # 此前 Alias =x 把 =x 当 token、CRLF 尾 token 带
+  # 回车扩展名比较失败）。
+  local _alias_line _an _src_canon _alias_canon
+  local -a _matched_files=()
+  mapfile -t _matched_files <<<"$matched"
+  for file in "${_matched_files[@]}"; do
+    [[ -n $file && -f $file ]] || continue
+    base=${file##*/}
+    [[ ${_winner[$base]:-} == "$file" ]] || continue
+    while IFS= read -r _alias_line || [[ -n $_alias_line ]]; do
+      _alias_line=${_alias_line%$'\r'}
+      _alias_line=${_alias_line#$'\xef\xbb\xbf'}
+      [[ $_alias_line =~ ^[[:space:]]*Alias[[:space:]]*=[[:space:]]*(.*)$ ]] ||
+        continue
+      for _an in ${BASH_REMATCH[1]}; do
+        _an=${_an%$'\r'}
+        [[ ${_an##*.} == "${base##*.}" ]] || continue
+        # alias 名已有 winner 且非同一 canonical
+        # 文件：已被遮蔽，不建图。
+        if [[ -n ${_winner[$_an]:-} ]]; then
+          _src_canon=$(readlink -f -- "$file" 2>/dev/null || true)
+          _alias_canon=$(readlink -f -- "${_winner[$_an]}" \
+            2>/dev/null || true)
+          [[ -n $_src_canon && $_src_canon == "$_alias_canon" ]] ||
+            continue
+        fi
+        _tsm_guard_alias_link "$base" "$_an"
+      done
+    done <"$file"
+  done
+  # 两遍预收集（第二十七轮中危 1）：第一遍注册全部
+  # 身份/赋值，第二遍在合并身份齐全后重注册
+  # Environment（CMD=%u 在本体、User 在 drop-in 时
+  # 第一遍按未知用户展开的旧值不算数，第二遍补入
+  # 合并展开值，候选集判定任一命中）。User/Group
+  # 同列预筛：只含身份赋值的 drop-in 也须注册。
+  local _pass
+  for _pass in 1 2; do
   while IFS= read -r file; do
     [[ -n $file && -f $file ]] || continue
     base=${file##*/}
@@ -4043,6 +5363,7 @@ _tsm_guard_env_precollect() { # unit_dir
     _tsm_guard_unit_file_refs_tsm "$file" "$kind" \
       >/dev/null 2>&1 || true
   done <<<"$matched"
+  done
   return 0
 }
 
@@ -4091,6 +5412,10 @@ _tsm_guard_boot_named_dropins_present_impl() {
   # enable 出的 multi-user/timers wants 链接会毒化自己。
   local unit_dir=$1 include_enable=${2:-0}
   local dir conf entry dropin_dir dep_dir
+  # 多毒全报（第二十九轮低危）：命中不早退，扫完
+  # 全部目录/类别汇总定位（poison_note 自带去重
+  # 与 10 条上限），修一个不露下一个。
+  local found=1
   # 跨文件 Environment 赋值预收集（第二十一轮中危
   # 1c）：注册表每次 named 扫描前重置重建，Exec
   # 变量替换判定不依赖文件扫描顺序、不跨扫描残留。
@@ -4103,10 +5428,14 @@ _tsm_guard_boot_named_dropins_present_impl() {
     # 同名 socket/path unit 本体（第十六轮低危）：任一
     # 搜索目录出现即异路触发面，在位/残留都计。
     if [[ -e $dir/tsm-guard-rollback.socket ||
-          -L $dir/tsm-guard-rollback.socket ||
-          -e $dir/tsm-guard-rollback.path ||
+          -L $dir/tsm-guard-rollback.socket ]]; then
+      _tsm_guard_poison_note "$dir/tsm-guard-rollback.socket（同名 socket unit 异路触发面）"
+      found=0
+    fi
+    if [[ -e $dir/tsm-guard-rollback.path ||
           -L $dir/tsm-guard-rollback.path ]]; then
-      return 0
+      _tsm_guard_poison_note "$dir/tsm-guard-rollback.path（同名 path unit 异路触发面）"
+      found=0
     fi
     for dropin_dir in "$dir"/tsm-guard-rollback.service.d \
                       "$dir"/tsm-guard-rollback.timer.d \
@@ -4149,7 +5478,10 @@ _tsm_guard_boot_named_dropins_present_impl() {
                       "$dir"/tsm-guard-rollback-*.service.upholds \
                       "$dir"/tsm-guard-rollback-*.timer.upholds; do
       if [[ -e $dropin_dir || -L $dropin_dir ]]; then
-        _tsm_guard_dir_chain_trusted "$dropin_dir" "$dir" || return 0
+        if ! _tsm_guard_dir_chain_trusted "$dropin_dir" "$dir"; then
+          _tsm_guard_poison_note "$dropin_dir（named drop-in/依赖目录属主或权限不信任）"
+          found=0
+        fi
       fi
     done
     for conf in "$dir"/tsm-guard-rollback.service.d/*.conf \
@@ -4160,11 +5492,17 @@ _tsm_guard_boot_named_dropins_present_impl() {
                 "$dir"/tsm-guard-.service.d/*.conf \
                 "$dir"/tsm-.timer.d/*.conf \
                 "$dir"/tsm-guard-.timer.d/*.conf; do
-      [[ -e $conf || -L $conf ]] && return 0
+      if [[ -e $conf || -L $conf ]]; then
+        _tsm_guard_poison_note "$conf（named drop-in 覆盖本项目 unit）"
+        found=0
+      fi
     done
     for dropin_dir in "$dir"/tsm-guard-rollback-*.service.d \
                       "$dir"/tsm-guard-rollback-*.timer.d; do
-      [[ -e $dropin_dir || -L $dropin_dir ]] && return 0
+      if [[ -e $dropin_dir || -L $dropin_dir ]]; then
+        _tsm_guard_poison_note "$dropin_dir（window named drop-in 目录）"
+        found=0
+      fi
     done
     for entry in "$dir"/tsm-guard-rollback.service.requires/* \
                  "$dir"/tsm-guard-rollback.timer.requires/* \
@@ -4196,7 +5534,10 @@ _tsm_guard_boot_named_dropins_present_impl() {
                  "$dir"/tsm-guard-.timer.upholds/* \
                  "$dir"/tsm-guard-rollback-*.service.upholds/* \
                  "$dir"/tsm-guard-rollback-*.timer.upholds/*; do
-      [[ -e $entry || -L $entry ]] && return 0
+      if [[ -e $entry || -L $entry ]]; then
+        _tsm_guard_poison_note "$entry（named 依赖目录条目强加依赖）"
+        found=0
+      fi
     done
     # 异名 target/任意 unit 依赖链接指向本项目 unit
     for dep_dir in "$dir"/*.wants "$dir"/*.requires "$dir"/*.upholds; do
@@ -4214,7 +5555,10 @@ _tsm_guard_boot_named_dropins_present_impl() {
         # 本项目（第十八轮 2a + 第十九轮 3：条目名是
         # 本项目名而链指向他人/悬空/成环同样计残留，
         # systemd 按条目名建依赖，uninstall 不假成功）
-        _tsm_guard_path_refs_tsm_name "$entry" && return 0
+        if _tsm_guard_path_refs_tsm_name "$entry"; then
+          _tsm_guard_poison_note "$entry（依赖链接指向本项目 unit）"
+          found=0
+        fi
       done
     done
     # 通用触发面（第十七轮低危 + 第十九轮 4 +
@@ -4222,10 +5566,14 @@ _tsm_guard_boot_named_dropins_present_impl() {
     # target/slice 本体与 drop-in、类型层 drop-in
     # 触发键指向本项目，异名别名 symlink/硬链接/
     # 拷贝指向或等同本项目
-    _tsm_guard_generic_trigger_present_in_dir "$dir" \
-      "$unit_dir" && return 0
+    if _tsm_guard_generic_trigger_present_in_dir "$dir" \
+        "$unit_dir"; then
+      [[ -n $_TSM_GUARD_POISON_REASON ]] ||
+        _tsm_guard_poison_note "$dir（通用触发面：异名 unit/drop-in 指向本项目）"
+      found=0
+    fi
   done <<<"$(_tsm_guard_systemd_check_dirs "$unit_dir")"
-  return 1
+  return $found
 }
 
 # 按文件名排序路径（systemd drop-in 按文件名词典序合并，
@@ -4306,6 +5654,8 @@ _tsm_guard_manager_conf_files() { # unit_dir
 # 有效文件与其所在目录逐个查属主/mode/符号链接目标
 # 信任，任一不信任判危险。返回 0=危险，1=安全。
 _tsm_guard_dropin_scope_dangerous() { # kind 子目录 unit_dir
+  ((_TSM_GUARD_POISON_AGGREGATE)) ||
+    _TSM_GUARD_POISON_REASON=""
   local kind=$1 subdir=$2 unit_dir=$3
   local dir conf base used already sorted
   local -A seen=()
@@ -4314,7 +5664,10 @@ _tsm_guard_dropin_scope_dangerous() { # kind 子目录 unit_dir
     [[ -n $dir ]] || continue
     # 空目录/祖先信任（第十五轮中危 6）：无文件也查，
     # 777 空作用域目录判危险。
-    _tsm_guard_dir_chain_trusted "$dir/$subdir" "$dir" || return 0
+    if ! _tsm_guard_dir_chain_trusted "$dir/$subdir" "$dir"; then
+      _tsm_guard_poison_note "$dir/$subdir（目录/祖先属主或权限不信任）"
+      return 0
+    fi
     for conf in "$dir/$subdir"/*.conf; do
       [[ -e $conf || -L $conf ]] || continue
       base=${conf##*/}
@@ -4332,15 +5685,24 @@ _tsm_guard_dropin_scope_dangerous() { # kind 子目录 unit_dir
   done <<<"$(_tsm_guard_systemd_check_dirs "$unit_dir")"
   ((${#effective[@]} == 0)) && return 1
   for dir in "${dirs_used[@]}"; do
-    _tsm_guard_global_dir_trusted "$dir" || return 0
+    if ! _tsm_guard_global_dir_trusted "$dir"; then
+      _tsm_guard_poison_note "$dir（drop-in 目录属主/mode 不信任）"
+      return 0
+    fi
   done
   _tsm_guard_dropin_reset
   sorted=$(_tsm_guard_sort_paths_by_basename "${effective[@]}")
   while IFS= read -r conf; do
     [[ -n $conf ]] || continue
-    _tsm_guard_global_file_trusted "$conf" || return 0
+    if ! _tsm_guard_global_file_trusted "$conf"; then
+      _tsm_guard_poison_note "$conf（属主/mode/符号链接不信任）"
+      return 0
+    fi
     ((_TSM_GUARD_GLOBAL_FILE_MASKED)) && continue
-    _tsm_guard_dropin_collect "$conf" "$kind" || return 0
+    if ! _tsm_guard_dropin_collect "$conf" "$kind"; then
+      _tsm_guard_poison_note "$conf（格式异常或未知键，fail-closed）"
+      return 0
+    fi
   done <<<"$sorted"
   _tsm_guard_dropin_evaluate "$kind"
 }
@@ -4349,6 +5711,8 @@ _tsm_guard_dropin_scope_dangerous() { # kind 子目录 unit_dir
 # system.conf.d 有效 drop-in 按文件名序随后合并覆盖；
 # 文件/目录信任同全局 drop-in。返回 0=危险，1=安全。
 _tsm_guard_manager_scope_dangerous() { # unit_dir
+  ((_TSM_GUARD_POISON_AGGREGATE)) ||
+    _TSM_GUARD_POISON_REASON=""
   local unit_dir=$1 conf dir
   local -a files=() conf_dirs=()
   if tsm_test_mode; then
@@ -4362,7 +5726,10 @@ _tsm_guard_manager_scope_dangerous() { # unit_dir
   fi
   # 空 system.conf.d/祖先信任同查（第十五轮中危 6）
   for dir in "${conf_dirs[@]}"; do
-    _tsm_guard_dir_chain_trusted "$dir" || return 0
+    if ! _tsm_guard_dir_chain_trusted "$dir"; then
+      _tsm_guard_poison_note "$dir（目录/祖先属主或权限不信任）"
+      return 0
+    fi
   done
   while IFS= read -r conf; do
     [[ -n $conf ]] && files+=("$conf")
@@ -4372,14 +5739,23 @@ _tsm_guard_manager_scope_dangerous() { # unit_dir
     dir=${conf%/*}
     case $dir in
       */system.conf.d)
-        _tsm_guard_global_dir_trusted "$dir" || return 0 ;;
+        if ! _tsm_guard_global_dir_trusted "$dir"; then
+          _tsm_guard_poison_note "$dir（drop-in 目录属主/mode 不信任）"
+          return 0
+        fi ;;
     esac
   done
   _tsm_guard_dropin_reset
   for conf in "${files[@]}"; do
-    _tsm_guard_global_file_trusted "$conf" || return 0
+    if ! _tsm_guard_global_file_trusted "$conf"; then
+      _tsm_guard_poison_note "$conf（属主/mode/符号链接不信任）"
+      return 0
+    fi
     ((_TSM_GUARD_GLOBAL_FILE_MASKED)) && continue
-    _tsm_guard_dropin_collect "$conf" manager || return 0
+    if ! _tsm_guard_dropin_collect "$conf" manager; then
+      _tsm_guard_poison_note "$conf（格式异常或未知键，fail-closed）"
+      return 0
+    fi
   done
   _tsm_guard_dropin_evaluate manager
 }
@@ -4466,7 +5842,9 @@ _tsm_guard_unit_prefix_bases() { # unit 名
 # 在此列，.wants/.upholds 普通条目与 vendor
 # 同名 .requires 豁免不误报。返回 0=冲突。
 _tsm_guard_conflict_unit_name() { # unit 名
-  case $1 in
+  local name
+  name=$(_tsm_guard_dep_value_decode "$1")
+  case $name in
     shutdown.target|reboot.target|poweroff.target|\
     halt.target|kexec.target|rescue.target|\
     emergency.target|ctrl-alt-del.target|exit.target|\
@@ -4989,29 +6367,34 @@ _tsm_guard_boot_type_dropins_dangerous() { # unit_dir
 }
 
 _tsm_guard_boot_type_dropins_dangerous_impl() {
-  local unit_dir=$1 target subdir prefix_base
+  local unit_dir=$1 target subdir prefix_base found=1
   local -A seen_subdir=()
-  _tsm_guard_global_units_dangerous "$unit_dir" && return 0
+  # 多毒全报（第二十七轮低危）：不短路，全部作用域扫完
+  # 累积肇事定位（干净时本就全扫；有毒时多扫其余作用域
+  # 换一次报全，扫描结果有缓存兜底性能）。
+  local saved_aggregate=$_TSM_GUARD_POISON_AGGREGATE
+  _TSM_GUARD_POISON_AGGREGATE=1
+  _tsm_guard_global_units_dangerous "$unit_dir" && found=0
   _tsm_guard_dropin_scope_dangerous service service.d \
-    "$unit_dir" && return 0
+    "$unit_dir" && found=0
   _tsm_guard_dropin_scope_dangerous timer timer.d \
-    "$unit_dir" && return 0
+    "$unit_dir" && found=0
   _tsm_guard_dropin_scope_dangerous target target.d \
-    "$unit_dir" && return 0
+    "$unit_dir" && found=0
   _tsm_guard_dropin_scope_dangerous target default.target.d \
-    "$unit_dir" && return 0
+    "$unit_dir" && found=0
   # 第十九轮 1：其余类型层 drop-in 作用域补全，
   # kind 与目录类型对应（device 无专属段，只评
   # [Unit]/[Install]）
   for subdir in socket.d path.d mount.d automount.d \
                 swap.d device.d scope.d; do
     _tsm_guard_dropin_scope_dangerous "${subdir%.d}" \
-      "$subdir" "$unit_dir" && return 0
+      "$subdir" "$unit_dir" && found=0
   done
   for subdir in slice.d system.slice.d -.slice.d \
                 system-.slice.d; do
     _tsm_guard_dropin_scope_dangerous slice "$subdir" \
-      "$unit_dir" && return 0
+      "$unit_dir" && found=0
   done
   # 第二十轮中危 5：特殊 unit 精确层 drop-in 与
   # -.slice/system.slice 同口径——-.mount.d（根挂
@@ -5025,16 +6408,16 @@ _tsm_guard_boot_type_dropins_dangerous_impl() {
   # 确为惰性（PID1 scope 不从文件加载），保持排除
   # 只查其 drop-in/依赖面。
   _tsm_guard_dropin_scope_dangerous mount -.mount.d \
-    "$unit_dir" && return 0
+    "$unit_dir" && found=0
   _tsm_guard_dropin_scope_dangerous scope init.scope.d \
-    "$unit_dir" && return 0
+    "$unit_dir" && found=0
   while IFS= read -r target; do
     [[ -n $target ]] || continue
     subdir=$target.target.d
     if [[ -z ${seen_subdir[$subdir]+x} ]]; then
       seen_subdir[$subdir]=1
       _tsm_guard_dropin_scope_dangerous target \
-        "$subdir" "$unit_dir" && return 0
+        "$subdir" "$unit_dir" && found=0
     fi
     # 连字符累积前缀目录：a-b-c.target 合并 a-.target.d
     # 与 a-b-.target.d 两层前缀 drop-in；多 target 共享
@@ -5045,13 +6428,14 @@ _tsm_guard_boot_type_dropins_dangerous_impl() {
       [[ -n ${seen_subdir[$subdir]+x} ]] && continue
       seen_subdir[$subdir]=1
       _tsm_guard_dropin_scope_dangerous target \
-        "$subdir" "$unit_dir" && return 0
+        "$subdir" "$unit_dir" && found=0
     done <<<"$(_tsm_guard_unit_prefix_bases "$target.target")"
   done <<<"$(_tsm_guard_related_targets)"
-  _tsm_guard_global_dep_dirs_dangerous "$unit_dir" && return 0
-  _tsm_guard_generator_dirs_dangerous && return 0
-  _tsm_guard_manager_scope_dangerous "$unit_dir" && return 0
-  return 1
+  _tsm_guard_global_dep_dirs_dangerous "$unit_dir" && found=0
+  _tsm_guard_generator_dirs_dangerous && found=0
+  _tsm_guard_manager_scope_dangerous "$unit_dir" && found=0
+  _TSM_GUARD_POISON_AGGREGATE=$saved_aggregate
+  return $found
 }
 
 # drop-in 覆盖全集：本项目名下（精确/前缀/window/
@@ -5063,8 +6447,18 @@ _tsm_guard_boot_dropins_present() { # unit_dir
 }
 
 _tsm_guard_boot_dropins_present_impl() {
-  _tsm_guard_boot_named_dropins_present "$1" && return 0
-  _tsm_guard_boot_type_dropins_dangerous "$1"
+  # 顶层扫描入口清旧肇事（第二十六轮中危 2）：named 层
+  # 在任何 dropin reset 之前命中时不挂上一轮定位。
+  # 多毒全报（第二十七轮低危）：named 与 type 两层都扫，
+  # 肇事定位跨层累积一次报全。
+  _TSM_GUARD_POISON_REASON=""
+  local found=1
+  local saved_aggregate=$_TSM_GUARD_POISON_AGGREGATE
+  _TSM_GUARD_POISON_AGGREGATE=1
+  _tsm_guard_boot_named_dropins_present "$1" && found=0
+  _tsm_guard_boot_type_dropins_dangerous "$1" && found=0
+  _TSM_GUARD_POISON_AGGREGATE=$saved_aggregate
+  return $found
 }
 
 # 开机 unit 残留（规范文件/遮蔽 unit/名下 drop-in 任一）：
@@ -5159,7 +6553,7 @@ _tsm_guard_install_boot_units_impl() {
     return 1
   fi
   if _tsm_guard_boot_dropins_present "$unit_dir"; then
-    printf '错误：存在 tsm-guard-rollback 相关 systemd drop-in/依赖目录覆盖配置（精确/前缀/window 名下、.requires/.wants/.upholds/异名依赖链接，或 service.d/timer.d/socket.d/path.d/mount.d/automount.d/swap.d/device.d/scope.d/slice/target/system.conf 全局危险键/属主 mode 不信任、slice/target/-.mount 整文件覆盖或 mask、default.target 指向异常），拒绝判定开机 unit 就位；请人工核查并移除毒化 drop-in/覆盖文件后重试。\n' >&2
+    printf '错误：存在 tsm-guard-rollback 相关 systemd drop-in/依赖目录覆盖配置（精确/前缀/window 名下、.requires/.wants/.upholds/异名依赖链接，或 service.d/timer.d/socket.d/path.d/mount.d/automount.d/swap.d/device.d/scope.d/slice/target/system.conf 全局危险键/属主 mode 不信任、slice/target/-.mount 整文件覆盖或 mask、default.target 指向异常），拒绝判定开机 unit 就位；请人工核查并移除毒化 drop-in/覆盖文件后重试。%s\n' "$(_tsm_guard_poison_suffix)" >&2
     return 1
   fi
   # 即将写 unit 文件/enable：写前扫描结果作废，装后
@@ -5173,6 +6567,7 @@ _tsm_guard_install_boot_units_impl() {
   tmp_service=$(mktemp "$unit_dir/.tsm-guard-rollback.service.XXXXXX") || return 1
   if ! printf '%s\n' "$service_text" >"$tmp_service" ||
      ! chmod 644 "$tmp_service" ||
+     ! tsm_fsync_path "$tmp_service" ||
      ! mv -f "$tmp_service" "$unit_dir/tsm-guard-rollback.service"; then
     rm -f "$tmp_service"
     printf '错误：开机 unit tsm-guard-rollback.service 写入失败。\n' >&2
@@ -5181,17 +6576,22 @@ _tsm_guard_install_boot_units_impl() {
   tmp_timer=$(mktemp "$unit_dir/.tsm-guard-rollback.timer.XXXXXX") || return 1
   if ! printf '%s\n' "$timer_text" >"$tmp_timer" ||
      ! chmod 644 "$tmp_timer" ||
+     ! tsm_fsync_path "$tmp_timer" ||
      ! mv -f "$tmp_timer" "$unit_dir/tsm-guard-rollback.timer"; then
     rm -f "$tmp_timer"
     printf '错误：开机 unit tsm-guard-rollback.timer 写入失败。\n' >&2
     return 1
   fi
+  # unit 目录 fsync（第二十三轮低危）：断电后 mv
+  # 落位不丢；失败只警告，复检仍把关内容。
+  tsm_fsync_path "$unit_dir" ||
+    log_warn "开机 unit 目录 fsync 失败（unit 已写入，断电时可能丢失）。"
   if ! tsm_test_mode; then
-    tsm_timeout 15 systemctl daemon-reload >/dev/null 2>&1 || {
+    tsm_timeout 15 tsm_cmd systemctl daemon-reload >/dev/null 2>&1 || {
       printf '错误：systemctl daemon-reload 失败，开机 unit 未生效。\n' >&2
       return 1
     }
-    tsm_timeout 15 systemctl enable tsm-guard-rollback.service tsm-guard-rollback.timer >/dev/null 2>&1 || {
+    tsm_timeout 15 tsm_cmd systemctl enable tsm-guard-rollback.service tsm-guard-rollback.timer >/dev/null 2>&1 || {
       printf '错误：systemctl enable 开机 unit 失败（可能被 mask），锁定将不跨重启。\n' >&2
       return 1
     }
@@ -5214,16 +6614,18 @@ tsm_guard_boot_units_present() {
   [[ -f $unit_dir/tsm-guard-rollback.service && ! -L $unit_dir/tsm-guard-rollback.service &&
      -f $unit_dir/tsm-guard-rollback.timer && ! -L $unit_dir/tsm-guard-rollback.timer ]] || return 1
   if ! tsm_test_mode && tsm_systemd_available; then
-    tsm_timeout 10 systemctl is-enabled tsm-guard-rollback.service >/dev/null 2>&1 || return 1
-    tsm_timeout 10 systemctl is-enabled tsm-guard-rollback.timer >/dev/null 2>&1 || return 1
-    local link target
+    tsm_timeout 10 tsm_cmd systemctl is-enabled tsm-guard-rollback.service >/dev/null 2>&1 || return 1
+    tsm_timeout 10 tsm_cmd systemctl is-enabled tsm-guard-rollback.timer >/dev/null 2>&1 || return 1
+    local link target want
+    # 链接与目标逐一配对（第二十三轮低危）：service
+    # 链接指向 timer 文件（交叉）此前同样放行。
     for link in "$unit_dir/multi-user.target.wants/tsm-guard-rollback.service" \
                 "$unit_dir/timers.target.wants/tsm-guard-rollback.timer"; do
       [[ -L $link ]] || return 1
       target=$(readlink "$link") || return 1
+      want=${link##*/}
       case $target in
-        "$unit_dir/tsm-guard-rollback.service"|../tsm-guard-rollback.service|\
-        "$unit_dir/tsm-guard-rollback.timer"|../tsm-guard-rollback.timer) ;;
+        "$unit_dir/$want"|"../$want") ;;
         *) return 1 ;;
       esac
     done
@@ -5298,9 +6700,9 @@ _tsm_guard_uninstall_boot_units_impl() {
   unit_dir=$(_tsm_guard_boot_unit_dir)
   if ! _tsm_guard_boot_units_residual_present; then
     if ! tsm_test_mode && tsm_systemd_available; then
-      tsm_timeout 15 systemctl stop tsm-guard-rollback.timer >/dev/null 2>&1 || true
-      tsm_timeout 15 systemctl stop 'tsm-guard-rollback-window*.timer' >/dev/null 2>&1 || true
-      tsm_timeout 15 systemctl daemon-reload >/dev/null 2>&1 || true
+      tsm_timeout 15 tsm_cmd systemctl stop tsm-guard-rollback.timer >/dev/null 2>&1 || true
+      tsm_timeout 15 tsm_cmd systemctl stop 'tsm-guard-rollback-window*.timer' >/dev/null 2>&1 || true
+      tsm_timeout 15 tsm_cmd systemctl daemon-reload >/dev/null 2>&1 || true
     fi
     return 0
   fi
@@ -5313,13 +6715,13 @@ _tsm_guard_uninstall_boot_units_impl() {
     # 杀掉自己导致删文件/reload 不执行。disable 去 enable
     # 链接、停 timer 防再触发，service 判定结束自然退出，
     # 文件删除+reload 后不会再被启动。
-    tsm_timeout 15 systemctl disable tsm-guard-rollback.timer tsm-guard-rollback.service >/dev/null 2>&1 || rc=1
-    tsm_timeout 15 systemctl stop tsm-guard-rollback.timer >/dev/null 2>&1 || rc=1
-    tsm_timeout 15 systemctl stop 'tsm-guard-rollback-window*.timer' >/dev/null 2>&1 || rc=1
+    tsm_timeout 15 tsm_cmd systemctl disable tsm-guard-rollback.timer tsm-guard-rollback.service >/dev/null 2>&1 || rc=1
+    tsm_timeout 15 tsm_cmd systemctl stop tsm-guard-rollback.timer >/dev/null 2>&1 || rc=1
+    tsm_timeout 15 tsm_cmd systemctl stop 'tsm-guard-rollback-window*.timer' >/dev/null 2>&1 || rc=1
     # 同名 socket/path 异路触发面一并停用（第十六轮低危），
     # 停失败不翻案：文件删除+reload 后不会再被加载，
     # 残留复检（shadow/any/named）仍把关。
-    tsm_timeout 15 systemctl stop tsm-guard-rollback.socket tsm-guard-rollback.path >/dev/null 2>&1 || true
+    tsm_timeout 15 tsm_cmd systemctl stop tsm-guard-rollback.socket tsm-guard-rollback.path >/dev/null 2>&1 || true
   fi
   rm -f "$unit_dir/tsm-guard-rollback.service" "$unit_dir/tsm-guard-rollback.timer" \
     "$unit_dir/tsm-guard-rollback.socket" "$unit_dir/tsm-guard-rollback.path" || rc=1
@@ -5346,7 +6748,7 @@ _tsm_guard_uninstall_boot_units_impl() {
     rc=1
   fi
   if ! tsm_test_mode && tsm_systemd_available; then
-    tsm_timeout 15 systemctl daemon-reload >/dev/null 2>&1 || rc=1
+    tsm_timeout 15 tsm_cmd systemctl daemon-reload >/dev/null 2>&1 || rc=1
   fi
   return $rc
 }
@@ -5473,6 +6875,34 @@ _tsm_guard_start_nohup_timer() { # backend timeout
   printf 'nohup %s\n' "$pid"
 }
 
+# 重武装前停旧计时（第二十七轮中危 3）：旧 window
+# timer / nohup worker 与新窗口 deadline 无关，留着
+# 会在旧时刻触发判定（pending 未到期时 bootcheck
+# 重应用+重武装，虽不误回滚但与新计时双跑竞态），
+# 且 poison 降级 nohup 路径此前根本不停旧 systemd
+# timer。只停 timer 不停 service（bootcheck 在
+# window service 内重武装时停 service 会杀自己）；
+# nohup 旧 pid 经 cmdline 归属校验才 kill，本进程/
+# 父进程不杀（worker 内重武装自保）。
+_tsm_guard_stop_stale_timers() {
+  if tsm_systemd_available; then
+    tsm_timeout 15 tsm_cmd systemctl stop \
+      'tsm-guard-rollback-window*.timer' >/dev/null 2>&1 ||
+      true
+  fi
+  local old_kind old_pid
+  old_kind=$(tsm_guard_read timer_kind 2>/dev/null || true)
+  old_pid=$(tsm_guard_read timer_pid 2>/dev/null || true)
+  case $old_kind in
+    nohup|test) ;;
+    *) return 0 ;;
+  esac
+  [[ $old_pid =~ ^[0-9]+$ ]] && ((10#$old_pid > 0)) ||
+    return 0
+  [[ $old_pid == "$$" || $old_pid == "$PPID" ]] && return 0
+  tsm_guard_stop_timer "$old_kind" "$old_pid"
+}
+
 # 启动回滚计时。输出 "kind pid"（systemd 时 pid=0）。
 # 假计时器注入仅有效测试模式允许。
 tsm_guard_start_timer() {
@@ -5498,6 +6928,9 @@ _tsm_guard_start_timer_impl() {
   # 任一不可执行时 transient/nohup 武装都是假绿（到期
   # 无人回滚），明确报错拒绝武装，不降级成无计时锁网。
   _tsm_guard_exec_precheck || return 1
+  # 重武装停旧 timer（第二十七轮中危 3）：含 poison
+  # 降级 nohup 路径，旧 systemd timer 不留双跑。
+  _tsm_guard_stop_stale_timers
   if tsm_systemd_available; then
     # boot unit 安装失败分两类（第十二轮中危 4）：poison 类
     # （drop-in/.requires/遮蔽导致不就位）下 transient window
@@ -5517,7 +6950,7 @@ _tsm_guard_start_timer_impl() {
       if _tsm_guard_boot_dropins_present "$unit_dir" ||
          _tsm_guard_boot_shadow_present "$unit_dir"; then
         poison=1
-        log_warn "开机 unit 安装失败且复检命中 drop-in/依赖目录/全局层/遮蔽毒化（poison）：transient window timer 同样受前缀/类型/slice/manager 层覆盖，拒绝武装 transient 计时，降级 nohup 计时（免疫 drop-in）；重启后无开机兜底。注意：poison 未清除前 confirm 必然被拒（开机 unit 无法判定就位），本次锁网只能试运行到确认窗口到期自动回滚，不能靠 confirm 生效；如需生效，先移除毒化 drop-in/遮蔽/覆盖文件、tvm audit 复核后再重新 lock。"
+        log_warn "开机 unit 安装失败且复检命中 drop-in/依赖目录/全局层/遮蔽毒化（poison）：transient window timer 同样受前缀/类型/slice/manager 层覆盖，拒绝武装 transient 计时，降级 nohup 计时（免疫 drop-in）；重启后无开机兜底。注意：poison 未清除前 confirm 必然被拒（开机 unit 无法判定就位），本次锁网只能试运行到确认窗口到期自动回滚，不能靠 confirm 生效；如需生效，先移除毒化 drop-in/遮蔽/覆盖文件、tvm audit 复核后再重新 lock。$(_tsm_guard_poison_suffix)"
       else
         log_warn "开机兜底 unit 安装失败（未命中 drop-in/遮蔽毒化），重启后回滚兜底不可用。"
       fi
@@ -5526,7 +6959,7 @@ _tsm_guard_start_timer_impl() {
       if tsm_have systemd-run; then
         # 只停旧 window timer，不停 service：bootcheck 在 window
         # service 内重武装时停 service 会杀掉自己（审计 M9）。
-        tsm_timeout 15 systemctl stop 'tsm-guard-rollback-window*.timer' >/dev/null 2>&1 || true
+        tsm_timeout 15 tsm_cmd systemctl stop 'tsm-guard-rollback-window*.timer' >/dev/null 2>&1 || true
         # 唯一 unit 名：重武装不与正在运行的 window service 撞名。
         local unit
         unit="tsm-guard-rollback-window-$(date +%s)-$$"
@@ -5602,6 +7035,153 @@ _tsm_guard_start_timer_impl() {
   _tsm_guard_start_nohup_timer "$backend" "$timeout"
 }
 
+# 孤儿计时清理（第二十七轮低危，uninstall 用）：状态终态
+# 但 timer_kind/pid 已丢失/被覆盖时，stop_timer 按记录停
+# 不到孤儿 window timer / nohup worker，timer_alive 对
+# 未知 kind 又报不存活——卸载删状态后孤儿到期触发
+# bootcheck，可能干扰重装后的新 pending。本函数不看
+# 状态记录：systemd 侧停全部自有 timer 并 list-timers
+# 复检（查不到/仍在场 fail-closed 返回 1）；nohup 侧扫
+# /proc，只杀 cmdline 精确为本安装路径 manager +
+# _guard-rollback 的 worker（他处安装/同名脚本不碰，
+# 本进程与父进程不杀），kill 后复检存活。
+# 孤儿 window service 在场判定（第二十九轮低危）：
+# list-units 逐行解析列，第一列精确匹配自有
+# window service 名，再看 ACTIVE/SUB：inactive/dead、
+# failed/failed、active/exited 是终态不计（failed
+# 不会自行重启，重启等待期是 activating/
+# auto-restart）；DESCRIPTION 冒名不计；精确名行
+# 形态未知 fail-closed 计在场。$1=list-units 输出。
+_tsm_guard_orphan_service_present() {
+  local line unit _load active sub rest
+  while IFS= read -r line; do
+    line=${line#"${line%%[![:space:]]*}"}
+    case $line in
+      '● '*|'○ '*) line=${line:2} ;;
+    esac
+    read -r unit _load active sub rest <<<"$line"
+    [[ $unit =~ ^tsm-guard-rollback-window-[0-9]+-[0-9]+(-retry)?\.service$ ]] ||
+      continue
+    case $active/$sub in
+      inactive/dead|failed/failed|active/exited) ;;
+      active/running|active/auto-restart|\
+      activating/*|deactivating/*|reloading/*|\
+      */running|*/auto-restart|*/start*|*/stop*)
+        return 0 ;;
+      *)
+        # 精确名但形态未知：fail-closed 计在场，
+        # 除非明确终态组合。
+        case $active in
+          inactive|failed) ;;
+          *) return 0 ;;
+        esac
+        ;;
+    esac
+  done <<<"$1"
+  return 1
+}
+
+_tsm_guard_stop_orphan_timers() {
+  local rc=0
+  if tsm_systemd_available; then
+    # 孤儿 window service 一并停（第二十八轮中低）：
+    # 只停 timer 时已触发/failed 的 transient
+    # service 残留，卸载后仍可能被 Restart 拉起
+    # bootcheck 干扰新周期。uninstall 持锁执行，
+    # 不会误杀正在判定回滚的自身（手动命令）。
+    tsm_timeout 15 tsm_cmd systemctl stop \
+      'tsm-guard-rollback-window*.timer' \
+      'tsm-guard-rollback-window*.service' \
+      tsm-guard-rollback.timer >/dev/null 2>&1 || true
+    local svc_units=""
+    if ! svc_units=$(tsm_timeout 10 tsm_cmd systemctl list-units \
+        'tsm-guard-rollback-window*.service' --all \
+        --no-legend --no-pager 2>/dev/null); then
+      printf '警告：无法列出 systemd service 核查孤儿 window service，卸载中止。\n' >&2
+      rc=1
+    elif _tsm_guard_orphan_service_present "$svc_units"; then
+      printf '警告：停止后仍有 tsm-guard-rollback window service 在场（孤儿 service），卸载中止。\n' >&2
+      rc=1
+    fi
+    local units=""
+    if ! units=$(tsm_timeout 10 tsm_cmd systemctl list-timers \
+        'tsm-guard-rollback*.timer' --no-legend \
+        --no-pager 2>/dev/null); then
+      printf '警告：无法列出 systemd timer 核查孤儿回滚计时，卸载中止。\n' >&2
+      rc=1
+    elif printf '%s\n' "$units" | grep -Eq \
+        '(^|[^A-Za-z0-9_.-])tsm-guard-rollback(-window-[0-9]+-[0-9]+(-retry)?)?\.timer([^A-Za-z0-9_.-]|$)'; then
+      printf '警告：停止后仍有 tsm-guard-rollback timer 在场（孤儿计时），卸载中止。\n' >&2
+      rc=1
+    fi
+  fi
+  local proc pid cmdline stat_content stat_rest tries
+  for proc in /proc/[0-9]*; do
+    pid=${proc#/proc/}
+    [[ $pid == "$$" || $pid == "$PPID" ]] && continue
+    [[ -r $proc/cmdline ]] || continue
+    cmdline=$(tr '\0' ' ' <"$proc/cmdline" 2>/dev/null ||
+      true)
+    case " $cmdline " in
+      *" $TSM_SCRIPTS_DIR/tvm-manager.sh _guard-rollback "* | \
+      *" $TSM_SCRIPTS_DIR/tsm-manager.sh _guard-rollback "*)
+        ;;
+      *) continue ;;
+    esac
+    kill "$pid" 2>/dev/null || true
+    tries=0
+    while ((tries < 20)); do
+      [[ -e /proc/$pid ]] || break
+      if [[ -r /proc/$pid/stat ]]; then
+        stat_content=$(cat "/proc/$pid/stat" 2>/dev/null || true)
+        stat_rest=${stat_content##*) }
+        [[ ${stat_rest%% *} == Z ]] && break
+      fi
+      tries=$((tries + 1))
+      sleep 0.05
+    done
+    if [[ -e /proc/$pid && -r /proc/$pid/stat ]]; then
+      stat_content=$(cat "/proc/$pid/stat" 2>/dev/null || true)
+      stat_rest=${stat_content##*) }
+      if [[ ${stat_rest%% *} != Z ]]; then
+        printf '警告：孤儿回滚 worker（pid=%s）停止后仍存活，卸载中止。\n' \
+          "$pid" >&2
+        rc=1
+      fi
+    fi
+  done
+  return $rc
+}
+
+# stop_timer cmdline 归属判定（第二十四轮低危）：argv
+# token 边界精确匹配——manager token 须为
+# (路径/)(tvm|tsm)-manager.sh 整 token、其后有整
+# token _guard-rollback；子串形态
+# （evil-tvm-manager.shx、_guard-rollbackx、
+# /tmp/tvm-manager.sh.evil）不算本工具，不误杀。
+_tsm_guard_timer_cmdline_own() { # cmdline（空格拼接 argv）
+  local -a argv=()
+  local tok seen_manager=0
+  for tok in $1; do
+    argv+=("$tok")
+  done
+  for tok in "${argv[@]}"; do
+    if ((seen_manager)); then
+      [[ $tok == _guard-rollback ]] && return 0
+    fi
+    case $tok in
+      tvm-manager.sh|tsm-manager.sh|*/tvm-manager.sh|*/tsm-manager.sh)
+        seen_manager=1 ;;
+    esac
+    # 测试计时命令整 token 命中即本工具（生产模式
+    # 该变量被信任门拒绝，见 trust 检查）
+    if [[ -n ${TSM_GUARD_TIMER_CMD:-} && $tok == "$TSM_GUARD_TIMER_CMD" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # 停止计时器：systemd 停 unit；pid 校验 cmdline 确属本工具才 kill，
 # 防 PID 复用误杀。
 tsm_guard_stop_timer() { # [kind pid]：调用方先捕获再写状态时传入，
@@ -5612,25 +7192,27 @@ tsm_guard_stop_timer() { # [kind pid]：调用方先捕获再写状态时传入�
   if [[ $kind == systemd ]] && tsm_systemd_available; then
     # 只停 timer 不停 service：正在运行的 bootcheck 由单实例锁与
     # 状态判定串行化，停 service 可能误杀回滚判定本身（M9）。
-    tsm_timeout 15 systemctl stop 'tsm-guard-rollback-window*.timer' >/dev/null 2>&1 || true
+    tsm_timeout 15 tsm_cmd systemctl stop 'tsm-guard-rollback-window*.timer' >/dev/null 2>&1 || true
   fi
   if [[ -n $pid && $pid != 0 && -r /proc/$pid/cmdline ]]; then
     local cmdline="" tries=0
-    # fork 后 exec 前 cmdline 为空（第十一轮低危 stop_timer
-    # 竞态）：短重试等 exec 完成，不误判 PID 复用放过计时器。
+    # fork 后 exec 前 cmdline 为空、或仍是父进程/中间态
+    # cmdline（第二十三轮中危 1：只重试空值时，非空中间态
+    # 被直接判 PID 复用放过计时器，9/10 复现）：空值与
+    # 不匹配都短重试等 exec 落定，窗口耗尽仍不匹配才判
+    # 复用不 kill。真复用进程多等约 1 秒，无副作用。
     while ((tries < 20)); do
       cmdline=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)
-      [[ -n ${cmdline//[[:space:]]/} ]] && break
+      _tsm_guard_timer_cmdline_own "$cmdline" && break
       [[ -e /proc/$pid ]] || break
       tries=$((tries + 1))
       sleep 0.05
     done
-    case $cmdline in
-      *tvm-manager.sh*_guard-rollback*|*tsm-manager.sh*_guard-rollback*|*"${TSM_GUARD_TIMER_CMD:-/nonexistent}"*)
-        kill "$pid" 2>/dev/null || true ;;
-      *)
-        log_warn "计时器 PID $pid 的 cmdline 不属于本工具（可能已被复用），不 kill。" ;;
-    esac
+    if _tsm_guard_timer_cmdline_own "$cmdline"; then
+      kill "$pid" 2>/dev/null || true
+    else
+      log_warn "计时器 PID $pid 的 cmdline 不属于本工具（可能已被复用），不 kill。"
+    fi
   fi
 }
 
@@ -5647,18 +7229,23 @@ tsm_guard_lock_intact() {
       if declare -F tsm_ipv6_enabled >/dev/null && tsm_ipv6_enabled && ! tsm_have ip6tables; then
         return 1
       fi
-      local fam ipt rules
+      local fam ipt rules bridges_before bridges_after
+      bridges_before=$(tsm_docker_bridges | tr '\n' ' ')
       for fam in v4 v6; do
         if [[ $fam == v4 ]]; then ipt=iptables; else ipt=ip6tables; fi
         tsm_have "$ipt" || continue
         rules=$(tsm_timeout 15 "$ipt" -w 5 -S 2>/dev/null) || return 1
-        printf '%s\n' "$rules" | tsm_audit_fw_rules_check >/dev/null || return 1
+        printf '%s\n' "$rules" | tsm_audit_fw_rules_check "$bridges_before" "$fam" >/dev/null || return 1
         # 第二数据源交叉校验（第九轮 5）：平衡引号换行 comment
         # 藏的伪造锁定段单看 -S 与真实锁定不可区分，不交叉校验
         # 会骗过此处跳过重应用。助手缺失同样判不完整。
         declare -F _tsm_fw_ipt_crosscheck_ok >/dev/null || return 1
         _tsm_fw_ipt_crosscheck_ok "$ipt" "$rules" 2>/dev/null || return 1
       done
+      # 网桥集竞态（第二十六轮中危 4）：采集期间网桥集
+      # 变化时旧期望集结论不可信，判不完整走重应用。
+      bridges_after=$(tsm_docker_bridges | tr '\n' ' ')
+      [[ $bridges_after == "$bridges_before" ]] || return 1
       ;;
     nftables)
       declare -F tsm_audit_nft_rules_check >/dev/null || return 1
@@ -5667,8 +7254,12 @@ tsm_guard_lock_intact() {
       # 伪造的锁定段单看文本与真实锁定不可区分，不交叉校验会
       # 骗过此处跳过重应用。采集/JSON/对照任一失败判不完整。
       declare -F _tsm_nft_collect_crosschecked >/dev/null || return 1
+      local bridges_before bridges_after
+      bridges_before=$(tsm_docker_bridges | tr '\n' ' ')
       _tsm_nft_collect_crosschecked || return 1
-      printf '%s\n' "$_TSM_NFT_RULESET" | tsm_audit_nft_rules_check >/dev/null || return 1
+      printf '%s\n' "$_TSM_NFT_RULESET" | tsm_audit_nft_rules_check "$bridges_before" >/dev/null || return 1
+      bridges_after=$(tsm_docker_bridges | tr '\n' ' ')
+      [[ $bridges_after == "$bridges_before" ]] || return 1
       ;;
     *) return 1 ;;
   esac
@@ -5692,7 +7283,13 @@ _tsm_guard_prune_evidence() {
   local -a files=()
   local f
   for f in "$TSM_STATE"/firewall.before-restore.*; do
-    [[ -f $f && ! -L $f ]] && files+=("$f")
+    if [[ -L $f ]]; then
+      # 取证符号链接明说（第二十八轮中危）：不跟随
+      # 不删除，但不静默——保留待人工核查。
+      log_warn "恢复取证路径是符号链接，保留不删请人工核查：$f"
+      continue
+    fi
+    [[ -f $f ]] && files+=("$f")
   done
   ((${#files[@]} > 10#$keep)) || return 0
   local sorted line count=0
@@ -5811,8 +7408,161 @@ _tsm_guard_bootcheck_ensure_units() {
     log_error "开机兜底 unit 缺失/损坏且补装失败，锁定/回滚将不跨重启，请立即核查 systemd unit 与 drop-in。"
     return 1
   fi
-  log_warn "systemd 不可用：锁定不跨重启，重启后须立即 tvm audit 复核。"
+  log_warn "$(_tsm_systemd_unavailable_reason)：锁定不跨重启，重启后须立即 tvm audit 复核。"
   return 0
+}
+
+
+# pending 重应用+刷新证明+按剩余时间重新武装（第二十
+# 六轮中危 3 抽取，bootcheck 与 repair 共用）：deadline
+# 绝不延长。返回 0 成功，1 瞬时失败（基线/武装/写
+# 状态/补装 unit），2 重应用确定性失败，3 重应用瞬时
+# 失败，4 重应用期间窗口到期。调用方决定回滚或报错。
+# $3=1 表示调用方证据校验已失败（第三十三轮 A3）：
+# 重写状态时 baseline_sha256 写全零留痕（格式合法、
+# 与新基线文件必不符），confirm 证据校验真拒，不许
+# 刷新基线哈希把基线维度证据缺口洗白。repair 路径
+# 证据预检通过后不传此参，行为不受影响。返回 5=
+# 证据失败且状态写盘被防降级确定性拒绝（第三十四
+# 轮：剥 generation/snapshot_sha256 保留标记时全零
+# 不落盘，此前映射瞬时 1 使 bootcheck 每次 rc=1
+# 循环重武装；调用方映射终局 2，不循环）。
+_tsm_guard_pending_reapply() { # backend deadline [evidence_failed]
+  local backend=$1 deadline=$2 evidence_failed=${3:-0} rc=0
+  tsm_guard_reapply_lock "$backend" || rc=$?
+  if ((rc == 2)); then return 2; fi
+  if ((rc != 0)); then return 3; fi
+  # 重应用后刷新新连接证明（第十五轮中危 3）：基线/
+  # 阈值以本次重应用时刻为准；捕获失败瞬时重试，
+  # 不留无证明 pending。lock_uptime_ticks 同步刷新，
+  # 读不到落 0，confirm 按旧 pending 口径 fail-closed。
+  local lock_epoch=$(( $(date +%s) + 1 )) lock_boot_epoch=0
+  local lock_uptime_ticks=0
+  lock_boot_epoch=$(_tsm_guard_boot_epoch_now) ||
+    lock_boot_epoch=0
+  lock_uptime_ticks=$(_tsm_guard_lock_uptime_ticks_now) ||
+    lock_uptime_ticks=0
+  if ! _tsm_guard_baseline_capture; then
+    log_error "pending 规则已重应用，但 confirm 新连接基线捕获失败。"
+    return 1
+  fi
+  # 重应用/基线捕获耗时须扣除（第二十四轮 M2）：武装
+  # 前重算 remain 并复检 deadline，已到期不武装。
+  local now remain kind_pid="" kind="" pid=""
+  now=$(date +%s)
+  remain=$((10#$deadline - now))
+  if ((remain <= 0)); then
+    log_warn "pending 重应用期间确认窗口已到期，不再重新武装。"
+    return 4
+  fi
+  ((remain > 86400)) && remain=86400
+  # 基线哈希武装前算（第二十九轮中危 2）：算不出
+  # 不武装未记录的 timer、不写降级状态。
+  local baseline_hash=""
+  baseline_hash=$(_tsm_file_sha256 \
+    "$(_tsm_guard_baseline_path)" || true)
+  if [[ -z $baseline_hash ]]; then
+    log_error "pending 基线哈希计算失败（sha256sum 缺失/基线不可读），不重新武装。"
+    return 1
+  fi
+  # 证据已失败：全零留痕代替实算哈希（见函数头）。
+  # 实算仍先做，sha256sum 缺失等瞬时失败口径不变。
+  if [[ $evidence_failed == 1 ]]; then
+    baseline_hash=0000000000000000000000000000000000000000000000000000000000000000
+  fi
+  # 证据失败×写盘确定性拒绝预检（第三十四轮，
+  # 第三十五轮 M1 修出口）：带标记状态证据字段被
+  # 剥/畸形/标记畸形时 write_state 防降级必拒。
+  # 此前预检命中直接终局不武装不 ensure——重启
+  # 场景原计时已死、boot unit 可能缺失，自动回滚
+  # 出口丢失而日志称等待。现预检只跳过注定被拒
+  # 的完整写盘，仍武装一次计时+ensure boot
+  # units+窄口径更新 timer 记录，再返回 5 映射
+  # 终局 2（RestartPreventExitStatus=2 不成环）；
+  # 武装/ensure/记录任一失败返回 1 退避。
+  local write_refused=0
+  if [[ $evidence_failed == 1 ]] &&
+     _tsm_guard_evidence_trace_present; then
+    local _old_fmt _old_gen _old_snap
+    _old_fmt=$(tsm_guard_read state_format 2>/dev/null || true)
+    _old_gen=$(tsm_guard_read generation 2>/dev/null || true)
+    _old_snap=$(tsm_guard_read snapshot_sha256 2>/dev/null || true)
+    if { _tsm_guard_key_present state_format &&
+         [[ $_old_fmt != 2 ]]; } ||
+       [[ ! $_old_gen =~ ^[A-Za-z0-9._-]{1,128}$ ]] ||
+       [[ ! $_old_snap =~ ^[0-9a-f]{64}$ ]] ||
+       ! _tsm_guard_key_present tailnet_ports; then
+      write_refused=1
+      log_error "pending 证据字段被剥离/畸形且带 state_format 标记，完整状态写盘将被防降级拒绝（确定性失败）；仍重新武装回滚计时并确保 boot unit，保住到期/重启回滚出口。"
+    fi
+  fi
+  if ((write_refused == 0)); then
+    kind_pid=$(tsm_guard_start_timer "$backend" "$remain") || return 1
+    kind=${kind_pid%% *} pid=${kind_pid##* }
+    if ! tsm_guard_write_state "$backend" "$deadline" "$pid" pending "$kind" "$lock_epoch" "$lock_boot_epoch" "$lock_uptime_ticks" "" "" "$baseline_hash"; then
+      log_error "pending 状态重写失败（计时已武装，deadline 不变）。"
+      # 证据失败时写盘被拒按确定性终局计（第三十
+      # 四轮整类），与预检路径统一收口：补 ensure
+      # 与 timer 记录更新后返回 5。
+      if [[ $evidence_failed == 1 ]]; then
+        write_refused=1
+      else
+        return 1
+      fi
+    else
+      if ! _tsm_guard_bootcheck_ensure_units; then
+        log_error "pending 规则已重应用并重新武装计时，但开机 unit 未就位。"
+        return 1
+      fi
+      log_info "guard 仍在确认窗口内（剩余 ${remain}s），规则已重应用并重新武装回滚计时。"
+      return 0
+    fi
+  fi
+  # 写盘被拒收口（第三十五轮 M1）：武装（预检路径
+  # 尚未武装；武装前重算 remain 防过期武装）+
+  # ensure + timer 记录更新，三者都尝试后定码。
+  local arm_rc=0 ensure_rc=0 record_rc=0
+  if [[ -z $kind ]]; then
+    now=$(date +%s)
+    remain=$((10#$deadline - now))
+    if ((remain <= 0)); then
+      log_warn "pending 重应用期间确认窗口已到期，不再重新武装。"
+      return 4
+    fi
+    ((remain > 86400)) && remain=86400
+    kind_pid=$(tsm_guard_start_timer "$backend" "$remain") ||
+      arm_rc=$?
+    if ((arm_rc == 0)); then
+      kind=${kind_pid%% *} pid=${kind_pid##* }
+    fi
+  fi
+  _tsm_guard_bootcheck_ensure_units || ensure_rc=$?
+  if ((arm_rc == 0)); then
+    _tsm_guard_update_timer_record "$kind" "$pid" ||
+      record_rc=$?
+  fi
+  if ((arm_rc != 0)); then
+    if ((ensure_rc != 0)); then
+      log_error "pending 证据失败且完整状态写盘被拒，回滚计时武装失败、boot unit 亦未就位，自动回滚出口未确认；返回瞬时失败（systemd 路径退避重试，手动调用不会自动重试，须重跑 bootcheck/repair 或 unlock），请勿仅等待，立即经救援控制台核查或 tvm unlock。"
+    else
+      log_error "pending 证据失败且完整状态写盘被拒，回滚计时武装失败，自动回滚出口未确认（boot unit 已确保）；返回瞬时失败（systemd 路径退避重试，手动调用不会自动重试，须重跑 bootcheck/repair 或 unlock），请勿仅等待，立即经救援控制台核查或 tvm unlock。"
+    fi
+    return 1
+  fi
+  if ((record_rc != 0)); then
+    log_error "pending 证据失败且完整状态写盘被拒，回滚计时已重新武装（kind=$kind），但状态内 timer 记录更新失败，audit/repair 可能误判；返回瞬时失败（systemd 路径退避重试，手动调用不会自动重试，须重跑 bootcheck/repair 或 unlock），请经救援控制台核查或 tvm unlock。"
+    return 1
+  fi
+  if ((ensure_rc != 0)); then
+    log_error "pending 证据失败且完整状态写盘被拒，回滚计时已重新武装（kind=$kind，deadline 不变），但 boot unit 未就位，重启出口未确认；本机到期仍触发回滚判定，返回瞬时失败（systemd 路径退避补装，手动调用不会自动重试，须重跑 bootcheck/repair 补装）。"
+    return 1
+  fi
+  if [[ $kind == nohup ]]; then
+    log_error "pending 证据失败且完整状态写盘被拒；已重新武装 nohup 回滚计时（deadline 不变），但重启后计时消失且无 boot 兜底，请勿重启。confirm 将被拒；到期自动回滚，或经救援控制台核查后 tvm unlock/重新 lock。"
+  else
+    log_error "pending 证据失败且完整状态写盘被拒；已重新武装回滚计时并确保 boot unit（kind=$kind，deadline 不变）。confirm 将被拒；到期或重启后由 bootcheck 执行回滚判定，或经救援控制台核查后 tvm unlock/重新 lock。"
+  fi
+  return 5
 }
 
 _tsm_guard_bootcheck_impl() {
@@ -5828,22 +7578,43 @@ _tsm_guard_bootcheck_impl() {
         log_error "guard confirmed 但后端未知/损坏，无法重应用锁定，请立即 tvm audit 核查。"
         return 2
       fi
+      # 证据绑定（第三十一轮 A3）：快照缺失/代次/
+      # 哈希不符/字段全剥时红字非零，但仍重应用
+      # 锁定——不因证据问题放弃恢复零端口；证据
+      # 不足是确定性失败，重应用成功后以终局码 2
+      # 收尾（不进退避重试环），等人工 unlock/
+      # 重新 lock 升级证据绑定。
+      local evidence_rc=0 evidence_out=""
+      evidence_out=$(_tsm_guard_evidence_content_check \
+        "$backend" confirmed 2>&1) || evidence_rc=$?
+      local evidence_suffix=""
+      if ((evidence_rc != 0)); then
+        evidence_suffix=" 证据校验未过：$evidence_out 恢复依据不可信，请经救援控制台核查后 tvm unlock/重新 lock。"
+        # 证据红字先落日志再重应用（第三十四轮低
+        # 披露：信号窗口内被杀时证据已留痕，不等
+        # 出口汇总）。
+        log_error "guard confirmed 证据校验未过：$evidence_out 恢复依据不可信，仍重应用锁定。"
+      fi
       local reapply_rc=0 ensure_rc=0
       tsm_guard_reapply_lock "$backend" || reapply_rc=$?
       # 无论重应用结果都查补开机 unit（第九轮 1）：unit 损坏时
       # 本次靠 window timer/手动触发跑到判定，下次重启无兜底。
       _tsm_guard_bootcheck_ensure_units || ensure_rc=$?
       if ((reapply_rc == 2)); then
-        log_error "guard confirmed 重应用遇确定性失败（终局，不自动重试），状态保留 confirmed，公网可能已暴露，请立即经救援控制台核查。"
+        log_error "guard confirmed 重应用遇确定性失败（终局，不自动重试），状态保留 confirmed，公网可能已暴露，请立即经救援控制台核查。$evidence_suffix"
         return 2
       fi
       if ((reapply_rc != 0)); then
-        log_error "guard confirmed 但锁定规则重应用失败，公网可能已暴露，将退避重试，请立即 tvm audit 核查。"
+        log_error "guard confirmed 但锁定规则重应用失败，公网可能已暴露，将退避重试，请立即 tvm audit 核查。$evidence_suffix"
         return 1
       fi
       if ((ensure_rc != 0)); then
-        log_error "guard confirmed 锁定已重应用，但开机 unit 未就位，将退避重试补装。"
+        log_error "guard confirmed 锁定已重应用，但开机 unit 未就位，将退避重试补装。$evidence_suffix"
         return 1
+      fi
+      if ((evidence_rc != 0)); then
+        log_error "guard confirmed 证据校验未过：$evidence_out 锁定规则已重应用、开机 unit 就位，但恢复依据不可信（终局，不自动重试），请经救援控制台核查后 tvm unlock/重新 lock。"
+        return 2
       fi
       log_info "guard confirmed：锁定规则已重应用（开机恢复），开机 unit 就位。"
       return 0
@@ -5890,49 +7661,64 @@ _tsm_guard_bootcheck_impl() {
     log_warn "guard deadline 远在未来（deadline=$deadline），视为状态损坏，按已过期回滚。"
     force_rollback=1
   fi
+  # pending 证据绑定（第三十二轮 A3，第三十三轮
+  # 前移）：与 confirmed 同口径，证据全剥/快照
+  # 缺失/代次哈希双不符时仍重应用/回滚（不砖、
+  # 不阻断恢复），但红字携带到每个出口终局：
+  # 重应用成功终局 2 且基线哈希全零留痕使
+  # confirm 真被拒；瞬时失败保留退避码 1 但文案
+  # 报证据；回滚成功但证据失败终局 2。校验须在
+  # 所有 pending 出口分支前统一执行（未到期重
+  # 应用、pending_rc 各分支、deadline 过期、
+  # pending-like/远未来 force_rollback、回滚
+  # 成功/确定性/瞬时），且在重应用重写状态
+  # 之前，免得新基线洗白旧证据缺口。后端未知
+  # 出口在校验前已终局 2（后端本身不可信时
+  # 证据校验无从以哪个后端为准）。
+  local evidence_rc=0 evidence_out="" evidence_suffix=""
+  evidence_out=$(_tsm_guard_evidence_content_check \
+    "$backend" pending 2>&1) || evidence_rc=$?
+  if ((evidence_rc != 0)); then
+    evidence_suffix=" 证据校验未过：$evidence_out 恢复依据不可信。"
+    log_error "guard pending 证据校验未过：$evidence_out 恢复依据不可信，仍执行重应用/回滚判定。"
+  fi
   if ((force_rollback == 0 && deadline_rc == 0)); then
-    local pending_reapply_rc=0
-    tsm_guard_reapply_lock "$backend" || pending_reapply_rc=$?
-    if ((pending_reapply_rc != 0)); then
-      if ((pending_reapply_rc == 2)); then
-        log_error "pending 期间规则重应用遇确定性失败，执行回滚判定以免状态与规则脱节。"
-      else
-        log_error "pending 期间规则重应用失败，执行回滚以免状态与规则脱节。"
-      fi
-    else
-      # 重应用后刷新新连接证明（第十五轮中危 3）：重启前
-      # 建立的会话重启后不存在，基线/阈值以本次重应用
-      # 时刻为准；捕获失败瞬时重试，不留无证明 pending。
-      # lock_uptime_ticks 同步刷新（第十七轮中危 2，
-      # lock_boot_epoch 兼容字段一并刷新），读不到落 0，
-      # confirm 按旧 pending 口径 fail-closed。
-      local lock_epoch=$(( $(date +%s) + 1 )) lock_boot_epoch=0
-      local lock_uptime_ticks=0
-      lock_boot_epoch=$(_tsm_guard_boot_epoch_now) ||
-        lock_boot_epoch=0
-      lock_uptime_ticks=$(_tsm_guard_lock_uptime_ticks_now) ||
-        lock_uptime_ticks=0
-      if ! _tsm_guard_baseline_capture; then
-        log_error "pending 规则已重应用，但 confirm 新连接基线捕获失败，将退避重试。"
-        return 1
-      fi
-      local remain=$((10#$deadline - now)) kind_pid kind pid
-      # 时钟回拨时 remain 可能无界：clamp 到配置上限 86400。
-      ((remain > 86400)) && remain=86400
-      ((remain < 1)) && remain=1
-      kind_pid=$(tsm_guard_start_timer "$backend" "$remain") || return 1
-      kind=${kind_pid%% *} pid=${kind_pid##* }
-      if ! tsm_guard_write_state "$backend" "$deadline" "$pid" pending "$kind" "$lock_epoch" "$lock_boot_epoch" "$lock_uptime_ticks"; then
-        log_error "pending 状态重写失败（计时已武装，deadline 不变），下次判定重试。"
-        return 1
-      fi
-      if ! _tsm_guard_bootcheck_ensure_units; then
-        log_error "pending 规则已重应用并重新武装计时，但开机 unit 未就位，将退避重试补装。"
-        return 1
-      fi
-      log_info "guard 仍在确认窗口内（剩余 ${remain}s），规则已重应用并重新武装回滚计时。"
-      return 0
-    fi
+    local pending_rc=0 evidence_failed=0
+    ((evidence_rc != 0)) && evidence_failed=1
+    _tsm_guard_pending_reapply "$backend" "$deadline" \
+      "$evidence_failed" || pending_rc=$?
+    case $pending_rc in
+      0)
+        if ((evidence_rc != 0)); then
+          log_error "guard pending 证据校验未过：$evidence_out 锁定规则已重应用并重新武装回滚计时（deadline 不变），但恢复依据不可信（终局，不自动重试）；confirm 将被拒，请等待自动回滚或经救援控制台核查后 tvm unlock/重新 lock。"
+          return 2
+        fi
+        return 0 ;;
+      5)
+        # 证据失败写盘确定性拒绝（第三十四轮，
+        # 第三十五轮 M1）：已武装一次计时+ensure
+        # 后终局 2，Prevent 不重试不成环；状态
+        # 保持 pending，到期/重启回滚出口已保。
+        log_error "guard pending 证据校验未过：$evidence_out 状态写盘被防降级拒绝，已重新武装回滚计时并确保 boot unit（终局，不自动重试）；confirm 将被拒，到期自动回滚或经救援控制台核查后 tvm unlock/重新 lock。"
+        return 2 ;;
+      1)
+        # 瞬时失败退避重试，但证据失败不许被吞
+        # （第三十三轮 A3）：至少报 evidence_out。
+        # 武装可能失败，不无条件称等待自动回滚。
+        if ((evidence_rc != 0)); then
+          log_error "guard pending 证据校验未过：$evidence_out 重应用/重新武装瞬时失败（退避重试），恢复依据不可信；confirm 将被拒，请勿仅等待，自动回滚出口以武装结果为准（见上），或经救援控制台核查后 tvm unlock/重新 lock。"
+        fi
+        return 1 ;;
+      2)
+        log_error "pending 期间规则重应用遇确定性失败，执行回滚判定以免状态与规则脱节。$evidence_suffix" ;;
+      3)
+        log_error "pending 期间规则重应用失败，执行回滚以免状态与规则脱节。$evidence_suffix" ;;
+      4)
+        if ((evidence_rc != 0)); then
+          log_error "pending 重应用期间确认窗口已到期，执行回滚。$evidence_suffix"
+        fi
+        ;;
+    esac
   fi
   log_warn "锁网确认超时，自动回滚防火墙。"
   # 确定性恢复失败分类（第九轮 4）：快照无/坏、foreign 表重试
@@ -5948,25 +7734,29 @@ _tsm_guard_bootcheck_impl() {
   if tsm_fw_restore "$backend"; then
     _tsm_guard_baseline_clear || true
     if ! tsm_guard_write_state "$backend" 0 0 rolled-back ""; then
-      log_error "防火墙已回滚但状态写入失败（仍为 pending），下次判定重试写入。"
+      log_error "防火墙已回滚但状态写入失败（仍为 pending），下次判定重试写入。$evidence_suffix"
       return 1
     fi
     if ! tsm_guard_uninstall_boot_units; then
-      log_error "防火墙已回滚，但开机 unit 卸载失败，将退避重试卸载。"
+      log_error "防火墙已回滚，但开机 unit 卸载失败，将退避重试卸载。$evidence_suffix"
       return 1
+    fi
+    if ((evidence_rc != 0)); then
+      log_error "防火墙已回滚到锁网前快照，但证据校验未过：$evidence_out 恢复依据不可信（终局，不自动重试），请经救援控制台核查后重新 lock。"
+      return 2
     fi
     log_warn "防火墙已回滚到锁网前快照。"
     return 0
   fi
   if ((restore_deterministic)); then
     if tsm_guard_write_state "$backend" "$deadline" 0 rollback-failed ""; then
-      log_error "自动回滚确定性失败（快照无/坏或 foreign 表，终局不自动重试）！状态已记录为 rollback-failed，请立即经救援控制台检查防火墙，处理后运行 tvm unlock 转残留清理。"
+      log_error "自动回滚确定性失败（快照无/坏或 foreign 表，终局不自动重试）！状态已记录为 rollback-failed，请立即经救援控制台检查防火墙，处理后运行 tvm unlock 转残留清理。$evidence_suffix"
     else
-      log_error "自动回滚确定性失败且状态写入失败！请立即经救援控制台检查防火墙。"
+      log_error "自动回滚确定性失败且状态写入失败！请立即经救援控制台检查防火墙。$evidence_suffix"
     fi
     return 2
   fi
-  log_error "自动回滚瞬时失败（状态保留 pending），将退避重试回滚；持续失败请经救援控制台检查防火墙。"
+  log_error "自动回滚瞬时失败（状态保留 pending），将退避重试回滚；持续失败请经救援控制台检查防火墙。$evidence_suffix"
   return 1
 }
 
@@ -6008,16 +7798,55 @@ tsm_guard_rollback_worker() {
 # 锁网状态门：pending 已过期先触发回滚判定；pending/confirmed/
 # rollback-failed/未知状态拒绝（未知状态 fail-closed，审计 M3）。
 # 输出当前状态到 stdout，错误信息到 stderr。
+# $1=readonly 时只分类报告、绝不触发回滚/写日志
+# （第二十六轮 H2：lock --dry-run 此前经本门调用
+# bootcheck，pending 过期时 dry-run 实际执行回滚解锁）。
+# readonly 返回 2 专指 pending 已过期/损坏（第二十七轮
+# 低危）：正式 lock 会先回滚判定、成功后可继续，不是
+# 必然被拒绝，dry-run 报告口径须与真拒绝区分（假阴性）。
 _tsm_lock_status_gate() {
-  local status deadline now class
+  local mode=${1:-mutating} status deadline now class
   status=$(tsm_guard_status)
   class=$(tsm_guard_status_class "$status")
   if [[ $class == pending || $class == pending-like ]]; then
     deadline=$(tsm_guard_read deadline_epoch 2>/dev/null || true)
     now=$(date +%s)
     if [[ $class == pending-like ]] || ! tsm_guard_deadline_check "$deadline" "$now"; then
+      if [[ $mode == readonly ]]; then
+        local pending_kind=损坏
+        if [[ $class == pending ]] &&
+           tsm_epoch_valid "$deadline" &&
+           ((now > 10#$deadline)); then
+          pending_kind=已过期
+        fi
+        printf '注意：已有%s的 pending 锁网（status=%s）；正式 lock 会先执行回滚判定，回滚成功后可继续锁网，本次只读预检未做任何变更。\n' \
+          "$pending_kind" "$(tsm_strip_ctrl "$status")" >&2
+        return 2
+      fi
       log_warn "发现已过期/损坏的 pending 锁网（status=$(tsm_strip_ctrl "$status")），先执行回滚判定。"
-      tsm_guard_bootcheck || true
+      # 不吞 bootcheck 信号（第三十四轮低披露，
+      # 第三十五轮低危扩格）：rc=2 终局、rc=1
+      # 瞬时（如回滚成功但 boot unit 卸载失败，
+      # 证据失败信号被降级）即使状态已转
+      # rolled-back 也明说并拒绝本次 lock，复核
+      # 后重试才继续。bootcheck 本身码义不变
+      # （rc=1 保留 systemd 退避重试卸载语义），
+      # 只在状态门拦截。
+      local boot_rc=0
+      tsm_guard_bootcheck || boot_rc=$?
+      if ((boot_rc == 2)); then
+        printf '错误：过期 pending 回滚判定终局失败（rc=2，证据校验未过或确定性失败，见上），拒绝本次 lock。请 tvm audit 复核、经救援控制台核查后重试 lock。\n' >&2
+        return 1
+      fi
+      if ((boot_rc == 75)); then
+        printf '错误：过期 pending 回滚判定等锁超时（rc=75，另一 tvm 进程持锁），拒绝本次 lock。稍后重试。\n' >&2
+        return 1
+      fi
+      if ((boot_rc != 0)); then
+        printf '错误：过期 pending 回滚判定未完全成功（rc=%s，见上：可能为开机 unit 卸载失败/证据校验未过），拒绝本次 lock。请 tvm audit 复核、经救援控制台核查后重试 lock。\n' \
+          "$boot_rc" >&2
+        return 1
+      fi
       status=$(tsm_guard_status)
     fi
   fi
@@ -6118,6 +7947,208 @@ _tsm_lock_other_backend_gate() { # $1=本次后端
   return 0
 }
 
+# lock 共享预检（第二十六轮中危 5）：dry-run 与正式
+# lock 共用同一清单，不再两边各维护一份。返回
+# 0=全过 1=失败（正式 lock 拒绝）2=仅降级（poison/
+# nohup：正式 lock 可试运行但 confirm 必拒或不跨重启，
+# dry-run 按未完全通过报）。只读：不写状态/快照/日志，
+# 快照可行性用生成函数只读跑一遍（不落盘）。
+_tsm_lock_preflight_extra() { # backend [held=1 持锁复检]
+  local backend=$1 held=${2:-0} fail=0 degraded=0 bin rc=0
+  bin=$(_tsm_backend_binary "$backend") || return 1
+  if ! tsm_have sha256sum; then
+    printf '预检未过：sha256sum 缺失（coreutils），证据哈希无法落盘，正式 lock 将被拒绝。\n' >&2
+    fail=1
+  fi
+  if ! tsm_have "$bin"; then
+    printf '预检未过：后端 %s 的工具 %s 缺失，正式 lock 将被拒绝。\n' \
+      "$backend" "$bin" >&2
+    fail=1
+  fi
+  if [[ $backend == iptables ]] && tsm_ipv6_enabled &&
+     ! tsm_have ip6tables; then
+    printf '预检未过：IPv6 已启用但无 ip6tables，正式 lock 将被拒绝。\n' >&2
+    fail=1
+  fi
+  if tsm_have "$bin"; then
+    rc=0
+    tsm_fw_residual_present "$backend" || rc=$?
+    if ((rc == 0 || rc == 3)); then
+      printf '预检未过：本后端（%s）存在 TSM 锁定残留，先运行 tvm unlock 清理。\n' \
+        "$backend" >&2
+      fail=1
+    elif ((rc == 2)); then
+      printf '预检未过：无法判定本后端（%s）是否有 TSM 残留。\n' \
+        "$backend" >&2
+      fail=1
+    fi
+    if ! _tsm_fw_snapshot_generate "$backend" >/dev/null; then
+      printf '预检未过：防火墙快照可行性校验失败（见上），正式 lock 将被拒绝。\n' >&2
+      fail=1
+    fi
+  fi
+  # 路径形态与可写性（快照/基线/状态目录）
+  local baseline_path
+  baseline_path=$(_tsm_guard_baseline_path)
+  if [[ -L $TSM_FW_SNAPSHOT || -d $TSM_FW_SNAPSHOT ]]; then
+    printf '预检未过：快照路径 %s 是符号链接或目录。\n' "$TSM_FW_SNAPSHOT" >&2
+    fail=1
+  fi
+  if [[ -L $baseline_path ]] ||
+     { [[ -e $baseline_path ]] && [[ ! -f $baseline_path ]]; }; then
+    printf '预检未过：confirm 基线路径 %s 异常（符号链接/非普通文件）。\n' \
+      "$baseline_path" >&2
+    fail=1
+  fi
+  if [[ -L $TSM_STATE ]] ||
+     { [[ -e $TSM_STATE ]] && [[ ! -d $TSM_STATE ]]; }; then
+    printf '预检未过：状态目录 %s 是符号链接或非目录。\n' "$TSM_STATE" >&2
+    fail=1
+  elif [[ -d $TSM_STATE && ! -w $TSM_STATE ]]; then
+    printf '预检未过：状态目录 %s 不可写，快照无法落盘。\n' "$TSM_STATE" >&2
+    fail=1
+  fi
+  # 单实例锁忙（瞬时判定，不创建锁文件）；持锁
+  # 复检时锁忙是自身持有，跳过此项（第二十八轮）。
+  if ((held == 0)) && [[ -e $TSM_LOCK ]] && tsm_have flock &&
+     ! flock -n "$TSM_LOCK" true 2>/dev/null; then
+    printf '预检未过：已有另一个 tvm 进程持锁，正式 lock 将被拒绝（75）。\n' >&2
+    fail=1
+  fi
+  # poison / nohup 降级披露
+  if tsm_systemd_available; then
+    local unit_dir
+    unit_dir=$(_tsm_guard_boot_unit_dir)
+    if _tsm_guard_boot_dropins_present "$unit_dir" ||
+       _tsm_guard_boot_shadow_present "$unit_dir"; then
+      printf '预检降级：systemd drop-in/遮蔽毒化（poison），正式 lock 只能试运行到确认窗口到期自动回滚，confirm 必然被拒。%s\n' \
+        "$(_tsm_guard_poison_suffix)" >&2
+      degraded=1
+    fi
+    if ! tsm_have systemd-run; then
+      printf '预检降级：systemd-run 缺失，回滚计时降级 nohup。\n' >&2
+      degraded=1
+    fi
+  else
+    printf '预检降级：%s，锁定不跨重启（nohup 计时）。\n' \
+      "$(_tsm_systemd_unavailable_reason)" >&2
+    degraded=1
+  fi
+  ((fail)) && return 1
+  ((degraded)) && return 2
+  return 0
+}
+
+# 异类防火墙/虚拟化管理器检测（第二十七轮中危 9）：
+# ufw/firewalld 的 input 链可能 DROP tailnet 流量或
+# 在重载时覆盖/重排规则，Podman/libvirt 的网桥与
+# 转发不在 Docker 放行集内。只检测不自动处置，
+# lock 前警告明说共存风险。输出空格分隔名单。
+# _tsm_unit_state 已移入 tvm-common.sh（第二十九轮，
+# ssh.socket 判定共用同一状态矩阵）。
+# 管理器是否实际在场（第二十八轮中危）：二进制
+# 存在但 unit 明确 disabled/masked/not-found 时
+# 不警告（减假阳性：装了 ufw 但停用是常见形态）；
+# active/enabled 或状态未知（systemctl 缺失/
+# systemd 未运行/查询超时或报错判 unknown）时
+# 按在场计 fail-safe。
+_tsm_foreign_manager_present() { # 二进制 unit
+  tsm_have "$1" || return 1
+  case $(_tsm_unit_state "$2") in
+    disabled|not-found) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+_tsm_foreign_fw_managers() {
+  local out=""
+  _tsm_foreign_manager_present ufw ufw.service &&
+    out+="ufw "
+  _tsm_foreign_manager_present firewall-cmd \
+    firewalld.service && out+="firewalld "
+  # nftables.service 开机加载 /etc/nftables.conf，
+  # 常含 flush ruleset，会清掉锁定表（第二十八轮
+  # 中危名单补全）；二进制 nft 本身不算，unit
+  # 启用/运行才算。
+  # unknown（activating/查询超时/报错，第三十二轮
+  # A1）与 active/enabled 同按在场警告：状态判不出
+  # 时不假定停用，与 _tsm_foreign_manager_present
+  # 的 unknown fail-safe 口径一致；明确 disabled/
+  # not-found 才不警告。
+  case $(_tsm_unit_state nftables.service) in
+    active|enabled|unknown) out+="nftables.service " ;;
+  esac
+  _tsm_foreign_manager_present shorewall \
+    shorewall.service && out+="shorewall "
+  _tsm_foreign_manager_present ferm ferm.service &&
+    out+="ferm "
+  _tsm_foreign_manager_present fail2ban-client \
+    fail2ban.service && out+="fail2ban "
+  tsm_have podman && out+="Podman "
+  if tsm_have virsh || tsm_have libvirtd; then
+    out+="libvirt "
+  fi
+  local path name
+  for path in /sys/class/net/virbr* /sys/class/net/podman* \
+              /sys/class/net/cni-podman*; do
+    [[ -e $path ]] || continue
+    name=${path##*/}
+    case $name in
+      virbr*) case " $out " in *" libvirt "*) ;; *)
+        out+="libvirt($name) " ;; esac ;;
+      *) case " $out " in *" Podman "*) ;; *)
+        out+="Podman($name) " ;; esac ;;
+    esac
+  done
+  printf '%s' "${out% }"
+}
+
+# 转发警告（第二十五轮中危 5 + 第二十七轮中危 9）：
+# 本机开着 ip_forward 时转发多半是路由器/NAT/VPN
+# 网关或容器网络用途，锁网的 FORWARD DROP 只放行
+# tailnet/established 与 Docker 网桥 RETURN，其余
+# 转发一并切断——Docker 存在不抑制警告（此前有
+# Docker 网桥就静默，兼作网关的机器锁完才发现
+# 内网断网）。异类防火墙管理器共存另行警告。
+# 只警告不拒绝（确认窗口+回滚仍在）。
+_tsm_lock_forwarding_warn() {
+  _TSM_LOCK_COEXIST_WARNED=""
+  local fwd4=0 fwd6=0
+  if tsm_test_mode && [[ -n ${TSM_IP_FORWARD4+x} ]]; then
+    fwd4=$TSM_IP_FORWARD4
+  elif [[ -r /proc/sys/net/ipv4/ip_forward ]]; then
+    fwd4=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null ||
+      echo 0)
+  fi
+  if tsm_test_mode && [[ -n ${TSM_IP_FORWARD6+x} ]]; then
+    fwd6=$TSM_IP_FORWARD6
+  elif [[ -r /proc/sys/net/ipv6/conf/all/forwarding ]]; then
+    fwd6=$(cat /proc/sys/net/ipv6/conf/all/forwarding \
+      2>/dev/null || echo 0)
+  fi
+  if [[ $fwd4 == 1 || $fwd6 == 1 ]]; then
+    printf '警告：本机开启了 IP 转发（ipv4=%s ipv6=%s）：锁网后 FORWARD 只放行 tailnet/established 与 Docker 网桥（docker0/br-<12位十六进制>）RETURN，其余转发（路由器/NAT/VPN 网关、libvirt/Podman/自定义网桥网络）将被 DROP。若本机兼作网关或跑非 Docker 容器/虚拟机网络，确认可接受再继续。\n' \
+      "$fwd4" "$fwd6" >&2
+  fi
+  local managers
+  managers=$(_tsm_foreign_fw_managers)
+  # 记录用户实际看到的共存名单（第二十九轮中危
+  # 5）：确认后 TOCTOU 复检与此比对，新出现拒绝。
+  _TSM_LOCK_COEXIST_WARNED=$managers
+  if [[ -n $managers ]]; then
+    printf '警告：检测到异类防火墙/虚拟化管理器（%s）：其 input 链可能 DROP tailnet 流量导致 confirm 失败（靠回滚兜底），规则重载可能覆盖或重排锁定规则，Podman/libvirt 网桥转发不在 Docker 放行集内将被 DROP。audit 只报共存不查其链内容；共存前请在测试机验证，或停用后锁网。\n' \
+      "$managers" >&2
+  fi
+  # 自定义名网桥出路（第二十七轮中危 6）
+  local custom
+  custom=$(tsm_custom_bridges | tr '\n' ' ')
+  if [[ -n ${custom//[[:space:]]/} ]]; then
+    printf '警告：发现未识别的网桥接口（%s）：不在 Docker 网桥放行集（docker0/br-<12位十六进制>）内，锁网后其转发将被 DROP。若是 Docker 自定义网桥名（com.docker.network.bridge.name），请重建该网络去掉自定义名、让 Docker 分配 br-<12位十六进制> 接口后运行 tvm repair 纳入；本项目不自动放行任意网桥名。\n' \
+      "$custom" >&2
+  fi
+  return 0
+}
+
 # 锁网主流程。参数：--dry-run / --yes-i-have-rescue-console
 tsm_lock() {
   local _depth=$TSM_LOCK_DEPTH _rc=0
@@ -6166,12 +8197,72 @@ _tsm_lock_impl() {
   plan=$(tsm_fw_plan "$backend") || return 1
 
   if ((dry_run)); then
-    printf '== 锁网 dry-run（后端=%s，不执行）==\n%s\n' "$backend" "$plan"
+    # dry-run 前置预检（第二十五轮中危 6）：与正式 lock
+    # 同口径跑状态门/另一后端门/Tailscale 前置/ExecStart
+    # 预检，任一不过退出码 1 并明说正式 lock 将被拒绝，
+    # 不再恒返回 0 误导自动化。dry-run 本身不要求 root，
+    # 非 root 时明说正式 lock 须 sudo。
+    local dry_rc=0
+    printf '== 锁网 dry-run（后端=%s，不执行）==\n' "$backend"
+    printf '版本 %s\n%s\n' "$TSM_VERSION_LABEL" "$plan"
     printf '确认窗口：%ss，超时自动回滚到快照。\n' "$TSM_GUARD_TIMEOUT"
-    # dry-run 也提示另一后端门（第八轮 4），免得正式 lock 才发现
-    _tsm_lock_other_backend_gate "$backend" ||
-      printf '注意：正式 lock 将因上述另一后端问题被拒绝。\n'
-    return 0
+    if ! tsm_test_mode && [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+      printf '预检未过：当前非 root，正式 lock 须 sudo 运行（dry-run 计划仅供预览）。\n' >&2
+      dry_rc=1
+    fi
+    local gate_rc=0
+    _tsm_lock_status_gate readonly >/dev/null || gate_rc=$?
+    if ((gate_rc == 2)); then
+      # 过期 pending 假阴性修正（第二十七轮低危）：正式
+      # lock 先回滚判定、成功后可继续，不报「将被拒绝」；
+      # 但 dry-run 未执行回滚，不按全部通过计、退出码非零。
+      printf '预检未完全通过：pending 已过期/损坏，正式 lock 会先执行回滚判定，回滚成功后可继续锁网（不是必然被拒绝）；dry-run 只读未执行回滚，不按全部通过计。想先清理可运行 sudo tvm unlock，或直接正式 lock。\n' >&2
+      dry_rc=1
+    elif ((gate_rc != 0)); then
+      printf '预检未过：guard 状态门拒绝（见上），正式 lock 将被拒绝。\n' >&2
+      dry_rc=1
+    fi
+    _tsm_lock_other_backend_gate "$backend" || {
+      printf '预检未过：另一后端门拒绝（见上），正式 lock 将被拒绝。\n' >&2
+      dry_rc=1
+    }
+    if [[ -z ${TSM_GUARD_TIMER_CMD:-} ]] || ! tsm_test_mode; then
+      _tsm_guard_exec_precheck || dry_rc=1
+    fi
+    if ! tsm_tailscale_lock_preconditions >/dev/null; then
+      printf '预检未过：Tailscale 管理通道前置条件未满足（见上），正式 lock 将被拒绝。\n' >&2
+      dry_rc=1
+    fi
+    # 白名单含实际 SSH 端口前置（第四十四轮 M4）：
+    # dry-run 与正式 lock 同口径，缺实际端口正式
+    # lock 拒绝；setup 模块未加载时跳过（判定在
+    # setup.sh，guard 只调用不复制口径）。
+    if declare -F tsm_setup_lock_whitelist_check >/dev/null; then
+      # effective 失败不吞错（第四十六轮低危）：
+      # 参数替换失败会把畸形集变空集（全端口）
+      # 冒充通过，先捕获并明说。
+      local _eff_ports=""
+      if ! _eff_ports=$(tsm_tailnet_ports_effective); then
+        printf '预检未过：生效白名单集畸形（见上），正式 lock 将被拒绝。\n' >&2
+        dry_rc=1
+      elif ! tsm_setup_lock_whitelist_check "$_eff_ports"; then
+        printf '预检未过：白名单缺 sshd 实际监听端口（见上），正式 lock 将被拒绝。\n' >&2
+        dry_rc=1
+      fi
+    fi
+    local extra_rc=0
+    _tsm_lock_preflight_extra "$backend" || extra_rc=$?
+    if ((extra_rc == 1)); then
+      dry_rc=1
+    elif ((extra_rc == 2)); then
+      printf '预检降级：正式 lock 可试运行但 confirm 必拒或不跨重启（见上），不按全部通过计。\n' >&2
+      dry_rc=1
+    fi
+    _tsm_lock_forwarding_warn
+    if ((dry_rc == 0)); then
+      printf 'dry-run 预检全部通过（未验证：救援控制台确认、真实规则应用与计时武装结果）。\n'
+    fi
+    return $dry_rc
   fi
 
   tsm_require_root || return 1
@@ -6197,6 +8288,28 @@ _tsm_lock_impl() {
   ip=$(tsm_tailscale_lock_preconditions) || return 1
   printf 'tailnet 地址：%s（锁网后管理通道）\n' "$ip"
 
+  # 白名单含实际 SSH 端口前置（第四十四轮 M4）：
+  # 确认前查，缺实际端口拒绝锁网不进确认；面板
+  # 端口不在白名单明说。证据链/判定不变。
+  if declare -F tsm_setup_lock_whitelist_check >/dev/null; then
+    local _eff_ports=""
+    _eff_ports=$(tsm_tailnet_ports_effective) || {
+      printf '错误：生效白名单集畸形（见上），拒绝锁网。\n' >&2
+      return 1
+    }
+    tsm_setup_lock_whitelist_check "$_eff_ports" || return 1
+  fi
+
+  local extra_rc=0
+  _tsm_lock_preflight_extra "$backend" || extra_rc=$?
+  if ((extra_rc == 1)); then
+    printf '错误：lock 预检未过（见上），拒绝锁网。\n' >&2
+    return 1
+  elif ((extra_rc == 2)); then
+    printf '注意：lock 预检降级（见上），本次只能试运行/不跨重启。\n' >&2
+  fi
+  _tsm_lock_forwarding_warn
+  printf '警告：本版本为 %s，锁网前请确认救援控制台可用。\n' "$TSM_VERSION_LABEL" >&2
   printf '将执行以下防火墙变更（后端=%s）：\n%s\n' "$backend" "$plan"
   printf '锁网后公网入站全部拒绝（含 Docker 发布端口转发），仅 tailnet 可达。\n'
   if ((rescue_yes)); then
@@ -6215,14 +8328,86 @@ _tsm_lock_impl() {
   tsm_lock_acquire || return $?
   status=$(_tsm_lock_status_gate) || return 1
 
+  # 确认后 TOCTOU 复检（第二十八轮中危）：交互
+  # 确认期间管理通道可能断（tailscaled 掉线/sshd
+  # 改绑）、poison 可能新出现。持锁后、写快照前
+  # 复跑前置与预检：通道失效或预检新失败拒绝；
+  # 降级新出现（确认时未降级）同样拒绝——用户是
+  # 按未降级口径确认的，不静默变试运行。
+  local ip2="" extra_rc2=0 recheck_err=""
+  recheck_err=$(mktemp) || recheck_err=/dev/null
+  if ! ip2=$(tsm_tailscale_lock_preconditions \
+      2>"$recheck_err"); then
+    cat "$recheck_err" >&2 2>/dev/null || true
+    [[ $recheck_err == /dev/null ]] || rm -f "$recheck_err"
+    printf '错误：确认期间管理通道前置条件已失效（见上），拒绝锁网且未做任何变更。修复后重新 lock。\n' >&2
+    return 1
+  fi
+  [[ $recheck_err == /dev/null ]] || rm -f "$recheck_err"
+  if [[ $ip2 != "$ip" ]]; then
+    printf '错误：确认期间 tailnet 地址已变化（%s -> %s），拒绝锁网且未做任何变更。请重新验证新连接后 lock。\n' \
+      "$ip" "$ip2" >&2
+    return 1
+  fi
+  _tsm_lock_preflight_extra "$backend" 1 || extra_rc2=$?
+  if ((extra_rc2 == 1)); then
+    printf '错误：确认期间 lock 预检已失效（见上），拒绝锁网且未覆盖旧快照。\n' >&2
+    return 1
+  elif ((extra_rc2 == 2 && extra_rc != 2)); then
+    printf '错误：确认期间新出现降级项（poison/nohup，见上），与确认时口径不一致，拒绝锁网。清除降级因素后重新 lock，或明知试运行重新确认。\n' >&2
+    return 1
+  fi
+
+  # 共存 TOCTOU 复检（第二十九轮中危 5）：确认
+  # 期间新出现异类管理器（用户未看到警告）拒绝，
+  # 名单不变/消失可继续。
+  local _coexist_now="" _coexist_new="" _cm
+  _coexist_now=$(_tsm_foreign_fw_managers)
+  for _cm in $_coexist_now; do
+    case " ${_TSM_LOCK_COEXIST_WARNED:-} " in
+      *" $_cm "*) ;;
+      *) _coexist_new+="$_cm " ;;
+    esac
+  done
+  if [[ -n ${_coexist_new//[[:space:]]/} ]]; then
+    printf '错误：确认期间新出现共存管理器（%s），与确认时口径不一致，拒绝锁网且未覆盖旧快照。核查后重新 lock 并重新确认。\n' \
+      "${_coexist_new% }" >&2
+    return 1
+  fi
+
   # 另一后端残留/二进制缺失复查（审计 M7 + 第八轮 4）：确认
   # 期间另一后端残留出现或工具被卸载，同样拒绝覆盖快照。
   _tsm_lock_other_backend_gate "$backend" || return 1
 
-  tsm_fw_snapshot "$backend" || {
+  # 本后端残留复检（第二十七轮中危 4）：预检与应用
+  # 之间（交互确认/拿锁等待）本后端残留可能出现，
+  # 快照生成虽也会拒绝，但那时旧快照已被覆盖。
+  # 持锁后、写快照前再查，残留/无法判定拒绝且不
+  # 动旧快照。
+  local own_rc=0
+  tsm_fw_residual_present "$backend" || own_rc=$?
+  if ((own_rc != 1)); then
+    printf '错误：本后端（%s）存在 TSM 锁定残留或无法判定（rc=%s），拒绝锁网且未覆盖旧快照。先运行 tvm unlock 清理残留，或经救援控制台核查后重试。\n' \
+      "$backend" "$own_rc" >&2
+    return 1
+  fi
+
+  # 代次生成（第二十八轮中危）：快照 meta 与状态
+  # 同代次绑定，证据哈希随状态落盘。
+  local generation snapshot_hash=""
+  generation="$(date +%s)-$$-$(head -c 8 /dev/urandom \
+    2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')"
+  [[ $generation =~ ^[0-9]+-[0-9]+-[0-9a-f]{16}$ ]] ||
+    generation="$(date +%s)-$$-$RANDOM$RANDOM"
+  tsm_fw_snapshot "$backend" "$generation" || {
     printf '错误：防火墙快照失败或不完整，拒绝锁网（无完整快照不锁网）。\n' >&2
     return 1
   }
+  snapshot_hash=$(_tsm_file_sha256 "$TSM_FW_SNAPSHOT" || true)
+  if [[ -z $snapshot_hash ]]; then
+    printf '错误：快照哈希计算失败（sha256sum 缺失/快照不可读），拒绝锁网（证据无法钉死）。\n' >&2
+    return 1
+  fi
   log_info "防火墙快照已保存：$TSM_FW_SNAPSHOT"
 
   # 状态先写（pending + deadline），再武装计时，最后应用规则：
@@ -6234,7 +8419,8 @@ _tsm_lock_impl() {
     printf '错误：confirm 基线路径异常（符号链接/非普通文件），拒绝锁网。\n' >&2
     return 1
   }
-  tsm_guard_write_state "$backend" "$deadline" 0 pending "" 0 || {
+  tsm_guard_write_state "$backend" "$deadline" 0 pending "" 0 0 0 \
+      "$generation" "$snapshot_hash" "" || {
     printf '错误：guard 状态写入失败，拒绝锁网。\n' >&2
     return 1
   }
@@ -6252,8 +8438,36 @@ _tsm_lock_impl() {
     return 1
   fi
 
+  # deadline 过期复检（第二十三轮低危）：武装耗时
+  # （poison 扫描等）可能已吃掉整个确认窗口，此时
+  # 再应用规则只会立刻被回滚判定/confirm 拒绝，
+  # 取消锁网不应用。
+  if ! tsm_guard_deadline_check "$deadline" "$(date +%s)"; then
+    log_error "确认窗口在武装期间已过期，未应用规则，取消锁网。"
+    tsm_guard_stop_timer "$kind" "$pid"
+    _tsm_lock_rolled_back_cleanup "$backend"
+    return 1
+  fi
   if ! tsm_fw_exec_plan "$plan"; then
     log_error "锁网规则应用失败，立即回滚。"
+    tsm_guard_stop_timer "$kind" "$pid"
+    if tsm_fw_restore "$backend"; then
+      _tsm_lock_rolled_back_cleanup "$backend"
+    else
+      tsm_guard_write_state "$backend" "$deadline" 0 rollback-failed "" ||
+        log_error "rollback-failed 状态写入也失败。"
+      log_error "回滚也失败！请经救援控制台手动恢复。"
+    fi
+    return 1
+  fi
+
+  # 应用后复验（第二十七轮中危 5）：计划生成与应用
+  # 之间网桥集可能变化（确认期间新建 Docker 网络），
+  # 旧计划应用成功也不等于锁定完整。lock_intact
+  # 含网桥集精确比对，复验不过立即回滚，不留
+  # pending 假锁等 confirm 才发现。
+  if ! tsm_guard_lock_intact "$backend"; then
+    log_error "锁网规则应用后复验不完整（网桥集变化/规则漂移/无法判定），立即回滚。确认期间新建 Docker 网络时请重试 lock；持续失败请 tvm audit 核查。"
     tsm_guard_stop_timer "$kind" "$pid"
     if tsm_fw_restore "$backend"; then
       _tsm_lock_rolled_back_cleanup "$backend"
@@ -6277,10 +8491,17 @@ _tsm_lock_impl() {
     lock_boot_epoch=0
   lock_uptime_ticks=$(_tsm_guard_lock_uptime_ticks_now) ||
     lock_uptime_ticks=0
-  if ! _tsm_guard_baseline_capture ||
+  local baseline_hash="" baseline_ok=0
+  if _tsm_guard_baseline_capture; then
+    baseline_hash=$(_tsm_file_sha256 \
+      "$(_tsm_guard_baseline_path)" || true)
+    [[ -n $baseline_hash ]] && baseline_ok=1
+  fi
+  if ((baseline_ok == 0)) ||
      ! tsm_guard_write_state "$backend" "$deadline" "$pid" \
          pending "$kind" "$lock_epoch" "$lock_boot_epoch" \
-         "$lock_uptime_ticks"; then
+         "$lock_uptime_ticks" "$generation" \
+         "$snapshot_hash" "$baseline_hash"; then
     log_error "锁网规则已应用，但 confirm 新连接基线/状态落盘失败，立即回滚。"
     tsm_guard_stop_timer "$kind" "$pid"
     if tsm_fw_restore "$backend"; then
@@ -6535,7 +8756,7 @@ tsm_confirm_verify_channel() {
   now=$(date +%s)
   if ! tsm_epoch_valid "$lock_epoch" || [[ $lock_epoch == 0 ]] ||
      ((lock_epoch > now + 300)) ||
-     ! _tsm_guard_baseline_present; then
+     ! _tsm_guard_baseline_valid; then
     printf '错误：pending 缺少新连接证明（lock_epoch/基线缺失或异常，可能是旧版本状态或锁规则尚未应用完），拒绝确认。请等自动回滚或 tvm unlock 后重新 lock，再经 tailnet 新开连接 confirm。\n' >&2
     return 1
   fi
@@ -6667,10 +8888,17 @@ _tsm_confirm_impl() {
     printf '错误：确认窗口已过期或 deadline 损坏（deadline=%s），拒绝确认。等待自动回滚，或运行 tvm unlock 回滚。\n' "${deadline:-未知}" >&2
     return 1
   fi
+  # 证据校验（第二十八轮中危）：基线内容+快照
+  # 完整性/代次/哈希不过拒绝确认，保留回滚计时，
+  # 不出现「已确认但恢复依据是旧快照/被改基线」。
+  _tsm_guard_evidence_verify "$backend" pending || {
+    printf '拒绝确认（证据校验未过，见上）。先运行 tvm repair 核查证据（repair 不代替确认）；证据无法修复则保留回滚计时，等待自动回滚或 tvm unlock 后重新 lock。\n' >&2
+    return 1
+  }
   # 规则漂移校验（审计 M5）：pending 期间规则被 flush/改动时拒绝
   # 确认，保留计时器走自动回滚，不出现「已确认但暴露」。
   if ! tsm_guard_lock_intact "$backend"; then
-    printf '错误：锁定规则不完整或无法判定（可能已被 flush/漂移），拒绝确认。保留回滚计时，等待自动回滚或经救援控制台核查。\n' >&2
+    printf '错误：锁定规则不完整或无法判定（可能已被 flush/漂移，或锁后新建 Docker 网桥未纳入），拒绝确认。先运行 tvm repair 纳入新网桥/重应用漂移规则（repair 不代替确认），在确认窗口内经 tailnet 新连接重试 tvm confirm；repair 失败则保留回滚计时，等待自动回滚或经救援控制台核查。\n' >&2
     return 1
   fi
   # boot unit 复查（审计 M11 + 第九轮 1）：systemd 环境下 unit
@@ -6679,11 +8907,17 @@ _tsm_confirm_impl() {
   # 重启裸奔」；无 systemd（nohup 降级）明确警告不跨重启后放行。
   if tsm_systemd_available; then
     if ! _tsm_guard_ensure_boot_units; then
-      printf '错误：开机兜底 unit 缺失/损坏且补装或复检失败，拒绝确认（锁定将不跨重启）。保留回滚计时；poison（drop-in/全局层/遮蔽毒化）未清除前 confirm 必然被拒，本次只能等确认窗口到期自动回滚，请排查 systemd unit/drop-in 后重新 lock，或等自动回滚。\n' >&2
+      printf '错误：开机兜底 unit 缺失/损坏且补装或复检失败，拒绝确认（锁定将不跨重启）。保留回滚计时；poison（drop-in/全局层/遮蔽毒化）未清除前 confirm 必然被拒，本次只能等确认窗口到期自动回滚，请排查 systemd unit/drop-in 后重新 lock，或等自动回滚。%s\n' "$(_tsm_guard_poison_suffix)" >&2
       return 1
     fi
+  elif [[ $(tsm_guard_read timer_kind 2>/dev/null || true) == systemd ]]; then
+    # 武装时 systemd 在场、confirm 时不可见（第二十
+    # 三轮低危）：poison 检查被整段跳过即绕过开机
+    # unit 就位判定，拒绝确认保留回滚。
+    printf '错误：回滚计时由 systemd 武装但当前 systemd 不可用，无法复查开机 unit/poison，拒绝确认。保留回滚计时，等待自动回滚或排查 systemd 后重试。\n' >&2
+    return 1
   else
-    log_warn "systemd 不可用：锁定不跨重启，重启后须立即 tvm audit 复核并重新锁网。"
+    log_warn "$(_tsm_systemd_unavailable_reason)：锁定不跨重启，重启后须立即 tvm audit 复核并重新锁网。"
   fi
   # 写状态前最后复查 deadline：通道/规则/unit 校验耗时不构成
   # deadline 后宽限（低危修复）。
@@ -6704,8 +8938,720 @@ _tsm_confirm_impl() {
   fi
   tsm_guard_stop_timer "$timer_kind" "$timer_pid"
   _tsm_guard_baseline_clear || true
-  log_info "锁网已确认生效（后端=$backend，确认来源=$src）。"
+  log_ok "锁网已确认生效（后端=$backend，确认来源=$src）。"
   printf '锁网已确认生效。建议立即跑一次 tvm audit 复核零公网暴露。\n'
+}
+
+# confirm 基线内容完整性（第二十七轮中危 2）：文件
+# 存在且信任（_tsm_guard_baseline_present）之外，
+# 每行须为捕获器形态（tailnet 对端/本地地址、端口、
+# sshd/sshd-session/tailscaled）；空文件合法（锁时无
+# 旧会话）。损坏行按基线损坏计，不假成功。
+_tsm_guard_baseline_valid() {
+  _tsm_guard_baseline_present || return 1
+  local path line phost pport lhost lport proc extra
+  path=$(_tsm_guard_baseline_path)
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ -n $line ]] || return 1
+    read -r phost pport lhost lport proc extra <<<"$line"
+    [[ -z ${extra:-} && -n ${proc:-} ]] || return 1
+    [[ $pport =~ ^[0-9]+$ && $lport =~ ^[0-9]+$ ]] ||
+      return 1
+    ((10#$pport >= 1 && 10#$pport <= 65535 &&
+      10#$lport >= 1 && 10#$lport <= 65535)) || return 1
+    [[ $(tsm_addr_class "$phost") == tailnet ]] || return 1
+    [[ $(tsm_addr_class "$lhost") == tailnet ]] || return 1
+    case $proc in
+      sshd|sshd-session|tailscaled) ;;
+      *) return 1 ;;
+    esac
+  done <"$path"
+  return 0
+}
+
+# 文件 sha256（证据内容钉死，第二十八轮中危）：
+# 读不到/无工具输出空，调用方在状态有哈希时
+# fail-closed，不静默跳过比对。
+_tsm_file_sha256() { # 文件
+  [[ -f $1 && ! -L $1 ]] || return 1
+  tsm_have sha256sum || return 1
+  local out
+  out=$(sha256sum -- "$1" 2>/dev/null) || return 1
+  out=${out%% *}
+  [[ $out =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s' "$out"
+}
+
+# 快照是否 foreign/污染（第二十八轮中危）：nft
+# 快照含他人同名表、iptables 快照取证段含本项目
+# 锁定跳转——pre-lock 快照不应含锁定痕迹，此类
+# 快照作恢复依据会整表删除他人表或恢复出锁定
+# 跳转，confirm/repair 不报成功、明说人工核查。
+_tsm_guard_snapshot_contaminated() { # backend
+  [[ -f $TSM_FW_SNAPSHOT && ! -L $TSM_FW_SNAPSHOT ]] ||
+    return 1
+  case $1 in
+    nftables)
+      grep -Eq '^table inet (tsm|tsmhold) ' \
+        "$TSM_FW_SNAPSHOT" ;;
+    iptables)
+      grep -Eq '^-A (INPUT|FORWARD) .*-j TSM-(LOCK|FWD)( |$)' \
+        "$TSM_FW_SNAPSHOT" ;;
+    *) return 1 ;;
+  esac
+}
+
+# 证据形态校验（第二十九轮中危 2）：返回 0=完整，
+# 2=真 legacy（无标记且无任何证据痕迹），1=带标记/
+# 有证据痕迹但缺失或畸形。标记存在或任一证据字段/
+# 快照 generation 非空即要求完整——部分剥离不降级。
+# 边界：标记不是 MAC，全剥与真 legacy 不可区分，
+# 状态文件 600 信任是边界，不宣称防 root 篡改。
+_tsm_guard_evidence_shape_check() { # status
+  local status=$1 fmt="" gen snap base
+  local require=0
+  if [[ $(_tsm_guard_key_count status) -gt 1 ]]; then
+    printf '错误：guard 状态 status 键重复出现，状态歧义，拒绝继续。经救援控制台核查后 tvm unlock/重新 lock。\n' >&2
+    return 1
+  fi
+  fmt=$(tsm_guard_read state_format 2>/dev/null || true)
+  gen=$(tsm_guard_read generation 2>/dev/null || true)
+  snap=$(tsm_guard_read snapshot_sha256 2>/dev/null || true)
+  base=$(tsm_guard_read baseline_sha256 2>/dev/null || true)
+  if _tsm_guard_key_present state_format; then
+    require=1
+    if [[ $fmt != 2 ]]; then
+      printf '错误：guard 状态 state_format 畸形或为未知版本（%s），拒绝继续。经救援控制台核查后 tvm unlock/重新 lock。\n' \
+        "$(tsm_strip_ctrl "${fmt:-空}")" >&2
+      return 1
+    fi
+  fi
+  _tsm_guard_evidence_trace_present && require=1
+  ((require)) || return 2
+  if [[ ! $gen =~ ^[A-Za-z0-9._-]{1,128}$ ]]; then
+    printf '错误：guard 状态 generation 缺失或畸形（带证据标记的状态字段被剥离/改动），拒绝继续。经救援控制台核查后 tvm unlock/重新 lock。\n' >&2
+    return 1
+  fi
+  if [[ ! $snap =~ ^[0-9a-f]{64}$ ]]; then
+    printf '错误：guard 状态 snapshot_sha256 缺失或畸形（非 64 位小写 hex，字段被剥离/改动），拒绝继续。经救援控制台核查后 tvm unlock/重新 lock。\n' >&2
+    return 1
+  fi
+  # tailnet_ports 字段绑定（第四十五轮追加2）：
+  # 带标记/证据痕迹的已锁状态字段缺失即剥离
+  # （降级全端口），畸形同样证据不足；空值在场
+  # 是显式全端口旧形态，合法。
+  if ! _tsm_guard_key_present tailnet_ports; then
+    printf '错误：guard 状态 tailnet_ports 字段缺失（带证据标记的状态字段被剥离，白名单降级全端口），证据不足，拒绝继续。经救援控制台核查后 tvm unlock/重新 lock。\n' >&2
+    return 1
+  fi
+  local _ports
+  _ports=$(tsm_guard_read tailnet_ports 2>/dev/null || true)
+  if ! tsm_tailnet_ports_shape_validate "$_ports"; then
+    printf '错误：guard 状态 tailnet_ports 畸形（%s），证据不足，拒绝继续。经救援控制台核查后 tvm unlock/重新 lock。\n' \
+      "$(tsm_strip_ctrl "$_ports")" >&2
+    return 1
+  fi
+  if [[ $status == pending ]]; then
+    if [[ ! $base =~ ^[0-9a-f]{64}$ ]]; then
+      printf '错误：guard 状态 baseline_sha256 缺失或畸形（非 64 位小写 hex，字段被剥离/改动），拒绝继续。等待自动回滚或 tvm unlock 后重新 lock。\n' >&2
+      return 1
+    fi
+  elif [[ -n $base ]]; then
+    printf '错误：guard 状态 %s 残留 baseline_sha256（confirm 后应已清除），证据形态异常，拒绝继续。经救援控制台核查后 tvm unlock/重新 lock。\n' \
+      "$status" >&2
+    return 1
+  fi
+  return 0
+}
+
+# confirm/repair 共用证据校验（第二十八轮中危）：
+# 快照完整性+信任+foreign、代次绑定、快照/基线
+# 内容哈希、pending 基线内容形态。带 state_format
+# 标记或任一证据痕迹即要求完整（第二十九轮），
+# 缺失/畸形拒绝；真 legacy（无标记无痕迹）只验
+# 完整性与形态并警告。代次/哈希对不上 fail-closed。
+_tsm_guard_evidence_verify() { # backend status
+  local backend=$1 status=$2
+  if [[ -L $TSM_FW_SNAPSHOT ]] ||
+     ! tsm_fw_snapshot_validate "$backend"; then
+    printf '错误：防火墙快照缺失或损坏（或不信任：%s），无完整恢复依据，拒绝继续。经救援控制台核查快照；确认规则状态后 tvm unlock 转残留清理，或手动恢复后重新 lock。\n' \
+      "$TSM_FW_SNAPSHOT" >&2
+    return 1
+  fi
+  if _tsm_guard_snapshot_contaminated "$backend"; then
+    printf '错误：快照含 foreign/污染痕迹（锁前已存在 table inet tsm/tsmhold 或 TSM 锁定跳转），拒绝以此快照为恢复依据报成功。请经救援控制台手动核查，处理后 tvm unlock/重新 lock。\n' >&2
+    return 1
+  fi
+  local shape_rc=0
+  _tsm_guard_evidence_shape_check "$status" || shape_rc=$?
+  if ((shape_rc == 1)); then
+    return 1
+  elif ((shape_rc == 2)); then
+    printf '警告：旧格式 guard 状态无证据标记（legacy），按旧口径校验完整性；建议 unlock 后重新 lock 升级证据绑定。\n' >&2
+  fi
+  local gen snap_gen snap_hash want_hash
+  gen=$(tsm_guard_read generation 2>/dev/null || true)
+  if [[ -n $gen ]]; then
+    snap_gen=$(tsm_fw_snapshot_meta generation 2>/dev/null || true)
+    if [[ $snap_gen != "$gen" ]]; then
+      printf '错误：快照代次与 guard 状态不一致（状态 generation=%s，快照=%s），疑似旧周期快照冒充，拒绝继续。经救援控制台核查后 tvm unlock/重新 lock。\n' \
+        "$(tsm_strip_ctrl "$gen")" \
+        "$(tsm_strip_ctrl "${snap_gen:-无}")" >&2
+      return 1
+    fi
+  fi
+  want_hash=$(tsm_guard_read snapshot_sha256 2>/dev/null || true)
+  if [[ -n $want_hash ]]; then
+    snap_hash=$(_tsm_file_sha256 "$TSM_FW_SNAPSHOT" || true)
+    if [[ $snap_hash != "$want_hash" ]]; then
+      printf '错误：快照内容哈希与锁网时记录不一致，快照可能被改动，拒绝继续。经救援控制台核查后 tvm unlock/重新 lock。\n' >&2
+      return 1
+    fi
+  fi
+  if [[ $status == pending ]]; then
+    if ! _tsm_guard_baseline_valid; then
+      printf '错误：confirm 新连接基线缺失或损坏（%s），pending 无基线则 confirm 无法证明新连接。等待自动回滚或运行 tvm unlock 后重新 lock。\n' \
+        "$(_tsm_guard_baseline_path)" >&2
+      return 1
+    fi
+    want_hash=$(tsm_guard_read baseline_sha256 2>/dev/null || true)
+    if [[ -n $want_hash ]]; then
+      snap_hash=$(_tsm_file_sha256 \
+        "$(_tsm_guard_baseline_path)" || true)
+      if [[ $snap_hash != "$want_hash" ]]; then
+        printf '错误：confirm 基线内容哈希与锁网时记录不一致，基线可能被改动（掏空洗白旧会话），拒绝继续。等待自动回滚或 tvm unlock 后重新 lock。\n' >&2
+        return 1
+      fi
+    fi
+  fi
+  return 0
+}
+
+# audit/bootcheck 内容级证据校验（第三十一轮
+# A3）：此前证据只进 confirm/repair，audit 只查
+# 形态、bootcheck 不查——confirmed 快照缺失/代次/
+# 哈希不符 audit 仍 rc=0 无输出，证据全剥
+# bootcheck 照样重应用 rc=0，与「证据不足绝不
+# 报干净」冲突。本校验在形态之上做内容级核对
+# （快照完整性/污染/代次/哈希，pending 另含基线
+# 形态与哈希，复用 _tsm_guard_evidence_verify）；
+# 无标记无痕迹（真 legacy 与字段全剥不可区分）
+# 同样判证据不足——audit 报红、bootcheck 红字
+# 非零但仍重应用，恢复出口是 unlock 后重新
+# lock 升级证据绑定，不砖。原因打 stderr，
+# 返回 0=证据完好，1=证据不足/不符。
+_tsm_guard_evidence_content_check() { # backend status
+  local backend=$1 status=$2 shape_rc=0
+  _tsm_guard_evidence_shape_check "$status" || shape_rc=$?
+  if ((shape_rc == 2)); then
+    printf '证据不足：guard 状态无证据标记且无证据字段（真 legacy 与字段全剥不可区分），恢复依据不可信。经救援控制台核查后 tvm unlock/重新 lock 升级证据绑定。\n' >&2
+    return 1
+  fi
+  if ((shape_rc == 1)); then
+    printf '证据字段缺失或畸形（见上），恢复依据不可信。\n' >&2
+    return 1
+  fi
+  if ! _tsm_guard_evidence_verify "$backend" "$status"; then
+    printf '证据内容校验未过（见上），恢复依据不可信。\n' >&2
+    return 1
+  fi
+  return 0
+}
+
+# repair 前恢复依据校验（第二十七轮中危 2）：快照
+# 缺失/损坏/后端不一致时 unlock/回滚无据，repair
+# 重应用成功也只是把无恢复依据的锁定续命，明确
+# 失败不报成功；pending 另须 confirm 基线完整，
+# 否则 confirm 新连接证明无据。confirmed 基线已
+# 在 confirm 时清除，不要求。
+_tsm_repair_evidence_check() { # backend status
+  _tsm_guard_evidence_verify "$1" "$2"
+}
+
+# repair（第二十五轮中危 3 + 第二十六轮中危 3 状态
+# 矩阵）：confirmed 补装 boot unit 并重应用漂移规则
+# （含锁后新建 Docker 网桥纳入，网桥集比对已进
+# lock_intact）；pending 查 deadline/timer 存活/规则
+# 完整性，漂移或 timer 死亡时按 bootcheck 同口径重
+# 应用+刷新证明+按剩余时间重新武装（deadline 不延
+# 长），不代替 confirm。降级（无 systemd/poison）不
+# 以成功退出码收尾。
+tsm_repair() {
+  local _depth=$TSM_LOCK_DEPTH _rc=0
+  _tsm_repair_impl "$@" || _rc=$?
+  _tsm_release_to "$_depth"
+  return $_rc
+}
+
+_tsm_repair_impl() {
+  if (($# > 0)); then
+    printf '错误：repair 不接受参数：%s\n' "$1" >&2
+    return 64
+  fi
+  tsm_require_root || return 1
+  local status backend
+  status=$(tsm_guard_status)
+  case $status in
+    confirmed|pending) ;;
+    rollback-failed)
+      printf '错误：guard 处于 rollback-failed，防火墙状态不明，repair 不能修复。经救援控制台核查后运行 tvm unlock 转残留清理。\n' >&2
+      return 1 ;;
+    pending*|confirmed*)
+      printf '错误：guard 状态形似 %s 但损坏，拒绝 repair。运行 tvm unlock 回滚/清理，或经救援控制台核查。\n' \
+        "$(tsm_strip_ctrl "$status")" >&2
+      return 1 ;;
+    none|unlocked|rolled-back)
+      printf '错误：guard 状态为 %s，未锁定，无可修复的锁定。直接 tvm lock。\n' "$status" >&2
+      return 1 ;;
+    *)
+      printf '错误：guard 状态未知或损坏（status=%s），拒绝 repair。先 tvm audit 核查，必要时经救援控制台手动恢复。\n' \
+        "$(tsm_strip_ctrl "$status")" >&2
+      return 1 ;;
+  esac
+  backend=$(tsm_guard_effective_backend || true)
+  if ! tsm_guard_backend_valid "$backend"; then
+    printf '错误：guard 后端未知或损坏，拒绝 repair。经救援控制台核查。\n' >&2
+    return 1
+  fi
+  tsm_lock_acquire || return $?
+  # 持锁复查状态与后端防竞态（repair 期间回滚/解锁已发生）
+  if [[ $(tsm_guard_status) != "$status" ]] ||
+     [[ $(tsm_guard_effective_backend || true) != "$backend" ]]; then
+    printf '错误：guard 状态/后端已变化，拒绝 repair。请重新 tvm audit。\n' >&2
+    return 1
+  fi
+  # 另一后端残留/无法判定拒绝（双后端锁定不修一半）
+  local other other_bin other_rc=0
+  other=$(_tsm_other_backend "$backend")
+  other_bin=$(_tsm_backend_binary "$other")
+  if ! tsm_have "$other_bin"; then
+    printf '错误：另一防火墙后端（%s）的工具 %s 缺失，无法确认无残留，拒绝 repair。请安装 %s 后重试。\n' \
+      "$other" "$other_bin" "$other_bin" >&2
+    return 1
+  fi
+  tsm_fw_residual_present "$other" || other_rc=$?
+  if ((other_rc != 1)); then
+    printf '错误：另一防火墙后端（%s）存在 TSM 残留或无法判定（rc=%s），拒绝 repair。先 tvm audit/unlock 核查。\n' \
+      "$other" "$other_rc" >&2
+    return 1
+  fi
+  # 快照/基线完整性（第二十七轮中危 2）：恢复依据
+  # 缺失/损坏明确失败，不重应用续命假成功。
+  _tsm_repair_evidence_check "$backend" "$status" ||
+    return 1
+  # 后端回写（第二十八轮中危）：状态 backend 损坏/
+  # 缺失而快照后端可信时，repair 把后端写回状态，
+  # 后续 bootcheck/confirm 不再靠回退猜测。pending
+  # 另验新连接证明字段齐全（lock_epoch 非零），
+  # 无证明 pending repair 不报成功。
+  local state_backend
+  state_backend=$(tsm_guard_read backend 2>/dev/null || true)
+  if [[ ${state_backend,,} != "$backend" ]]; then
+    local rb_deadline rb_pid rb_kind rb_epoch rb_boot rb_ticks
+    rb_deadline=$(tsm_guard_read deadline_epoch 2>/dev/null || true)
+    rb_pid=$(tsm_guard_read timer_pid 2>/dev/null || true)
+    rb_kind=$(tsm_guard_read timer_kind 2>/dev/null || true)
+    rb_epoch=$(tsm_guard_read lock_epoch 2>/dev/null || true)
+    rb_boot=$(tsm_guard_read lock_boot_epoch 2>/dev/null || true)
+    rb_ticks=$(tsm_guard_read lock_uptime_ticks 2>/dev/null || true)
+    if tsm_guard_write_state "$backend" "${rb_deadline:-0}" \
+        "${rb_pid:-0}" "$status" "$rb_kind" \
+        "${rb_epoch:-0}" "${rb_boot:-0}" "${rb_ticks:-0}"; then
+      printf '注意：guard 状态 backend 已按快照记录回写为 %s。\n' \
+        "$backend" >&2
+    else
+      printf '错误：guard 状态 backend 回写失败，repair 不报成功。请排查状态目录后重跑。\n' >&2
+      return 1
+    fi
+  fi
+  if [[ $status == pending ]]; then
+    local proof_epoch
+    proof_epoch=$(tsm_guard_read lock_epoch 2>/dev/null || true)
+    if ! tsm_epoch_valid "$proof_epoch" ||
+       [[ $proof_epoch == 0 ]]; then
+      printf '错误：pending 缺少新连接证明（lock_epoch 缺失/异常），repair 不报成功。等待自动回滚或 tvm unlock 后重新 lock。\n' >&2
+      return 1
+    fi
+  fi
+  local degraded=0
+  tsm_systemd_available || degraded=1
+  if [[ $status == confirmed ]]; then
+    # 顺序与 bootcheck 对齐：先重应用、后补装 unit，
+    # 任一失败不放弃另一项（第二十六轮中危 3）。
+    local reapply_rc=0 ensure_rc=0
+    if tsm_guard_lock_intact "$backend"; then
+      printf '锁定规则完整（含 Docker 网桥集），无需重应用。\n'
+    else
+      printf '锁定规则不完整或已漂移，正在重应用（hold 罩护）...\n'
+      tsm_guard_reapply_lock "$backend" || reapply_rc=$?
+      if ((reapply_rc == 0)); then
+        printf '规则已重应用。\n'
+      elif ((reapply_rc == 2)); then
+        printf '错误：规则重应用遇确定性失败（foreign 表/goto 引用），重试不会自愈。请经救援控制台核查后 tvm unlock 再重新 lock。\n' >&2
+      else
+        printf '错误：规则重应用失败（瞬时），锁定可能不完整。请 tvm audit 核查后重跑 tvm repair。\n' >&2
+      fi
+    fi
+    if ((degraded)); then
+      printf '注意：systemd 不可用，锁定不跨重启，repair 只能重应用当前规则。\n' >&2
+    elif ! _tsm_guard_ensure_boot_units; then
+      ensure_rc=1
+      printf '错误：开机兜底 unit 补装或复检失败。%s请排查 systemd unit/drop-in 后重跑 tvm repair。\n' \
+        "$(_tsm_guard_poison_suffix)" >&2
+    else
+      printf '开机兜底 unit 已就位。\n'
+    fi
+    if ((reapply_rc != 0 || ensure_rc != 0)); then
+      return 1
+    fi
+    if ((degraded)); then
+      printf 'repair 降级完成：当前规则已核对/重应用，但不跨重启，不按完全修复计。\n' >&2
+      return 1
+    fi
+    printf 'repair 完成。建议立即 tvm audit 复核零公网暴露。\n'
+    return 0
+  fi
+  # pending：先查 deadline 与 timer 形态，过期不假成功
+  local deadline now timer_kind
+  deadline=$(tsm_guard_read deadline_epoch 2>/dev/null || true)
+  now=$(date +%s)
+  if ! tsm_guard_deadline_check "$deadline" "$now"; then
+    printf '错误：guard pending 已过期或 deadline 损坏（deadline=%s），repair 不代替回滚。等待自动回滚或运行 tvm unlock。\n' \
+      "${deadline:-未知}" >&2
+    return 1
+  fi
+  timer_kind=$(tsm_guard_read timer_kind 2>/dev/null || true)
+  if [[ $timer_kind == systemd ]] && ! tsm_systemd_available; then
+    printf '错误：回滚计时由 systemd 武装但当前 systemd 不可用，无法确认计时存活，拒绝报修复成功。经救援控制台核查或 tvm unlock。\n' >&2
+    return 1
+  fi
+  local intact=0 alive=0
+  tsm_guard_lock_intact "$backend" && intact=1
+  _tsm_guard_timer_alive && alive=1
+  if ((intact && alive)); then
+    if ((degraded)); then
+      printf 'pending 规则完整、回滚计时存活，但 systemd 不可用：未补装 boot unit，锁定不跨重启，repair 降级未完全修复。仍须经 tailnet 新连接执行 tvm confirm。\n' >&2
+      return 1
+    fi
+    if ! _tsm_guard_ensure_boot_units; then
+      printf '错误：开机兜底 unit 补装或复检失败。%s请排查 systemd unit/drop-in 后重跑 tvm repair。\n' \
+        "$(_tsm_guard_poison_suffix)" >&2
+      return 1
+    fi
+    printf 'pending 状态：规则完整、回滚计时存活、boot unit 已就位；仍须经 tailnet 新连接执行 tvm confirm，repair 不代替确认。\n'
+    return 0
+  fi
+  # legacy pending 拒绝重应用（第三十四轮）：无
+  # 标记无痕迹状态经 pending_reapply 重写会写入
+  # baseline_sha256 部分证据（无代次/快照哈希/
+  # 标记），此后 shape 校验要求完整、confirm 必
+  # 拒——repair 报成功却制造不可 confirm 状态，
+  # 与 content_check 口径冲突。预检同口径：真
+  # legacy 明确拒绝重应用并指引出路，不报成功
+  # 后死循环；完整+存活不重应用路径不受影响，
+  # confirm 仍走 legacy 口径。
+  local shape_rc=0
+  _tsm_guard_evidence_shape_check pending >/dev/null 2>&1 ||
+    shape_rc=$?
+  if ((shape_rc == 2)); then
+    # 计时死亡文案分流（第三十五轮低危）：计时
+    # 不存活时不会自动回滚，不指引用户空等。
+    if ((alive)); then
+      printf '错误：guard 状态为 legacy 旧格式（无证据标记），repair 拒绝重应用：重写状态会制造不可 confirm 的部分证据。等待自动回滚或运行 tvm unlock 后重新 lock 升级证据绑定。\n' >&2
+    else
+      printf '错误：guard 状态为 legacy 旧格式（无证据标记），repair 拒绝重应用：重写状态会制造不可 confirm 的部分证据。回滚计时不存活或无法确认、不会自动回滚，请立即运行 tvm unlock 后重新 lock 升级证据绑定，失败经救援控制台核查。\n' >&2
+    fi
+    return 1
+  fi
+  printf 'pending 状态：规则%s、回滚计时%s，正在重应用并按剩余时间重新武装（deadline 不延长）...\n' \
+    "$([[ $intact == 1 ]] && echo 完整 || echo 已漂移)" \
+    "$([[ $alive == 1 ]] && echo 存活 || echo 不存活)"
+  local pending_rc=0
+  _tsm_guard_pending_reapply "$backend" "$deadline" || pending_rc=$?
+  if ((pending_rc != 0)); then
+    # 出口现检存活（第三十五轮低危）：重武装可能
+    # 已停旧/装新，旧 $alive 不作数。
+    if _tsm_guard_timer_alive; then
+      printf '错误：pending repair 未成功（rc=%s），状态仍为 pending、deadline 不变。等待自动回滚或运行 tvm unlock。\n' \
+        "$pending_rc" >&2
+    else
+      printf '错误：pending repair 未成功（rc=%s），状态仍为 pending、deadline 不变。回滚计时不存活或无法确认、不会自动回滚，请立即运行 tvm unlock，失败经救援控制台核查。\n' \
+        "$pending_rc" >&2
+    fi
+    return 1
+  fi
+  now=$(date +%s)
+  local deadline_ok=1 alive_now=0
+  tsm_guard_deadline_check "$deadline" "$now" ||
+    deadline_ok=0
+  _tsm_guard_timer_alive && alive_now=1
+  if ((deadline_ok == 0 || alive_now == 0)); then
+    if ((alive_now)); then
+      printf '错误：pending repair 后复检未过（deadline 已过或计时不存活），不报成功。等待自动回滚或运行 tvm unlock。\n' >&2
+    else
+      printf '错误：pending repair 后复检未过（deadline 已过或计时不存活），不报成功。回滚计时不存活或无法确认、不会自动回滚，请立即运行 tvm unlock，失败经救援控制台核查。\n' >&2
+    fi
+    return 1
+  fi
+  if ((degraded)); then
+    printf 'pending repair 降级完成：规则已重应用、计时已重新武装，但 systemd 不可用不跨重启。仍须经 tailnet 新连接执行 tvm confirm。\n' >&2
+    return 1
+  fi
+  printf 'pending repair 完成：规则已重应用、计时已重新武装；仍须经 tailnet 新连接执行 tvm confirm，repair 不代替确认。\n'
+  return 0
+}
+
+# uninstall（第二十五轮中危 7 + 第二十六轮 H1/中危 6）：
+# 清单式清理本项目落盘物。锁定中拒绝；状态终态但双
+# 后端任一有防火墙残留/仅 policy DROP/无法判定同样
+# 拒绝并指引 unlock——状态与规则脱节时删快照/状态/
+# boot unit 会销毁恢复依据、可能锁人门外。清单与实
+# 际删除逐项对齐；入口只删与安装器生成形态逐字节
+# 一致的 wrapper，注释提及路径的他人脚本不误删；
+# state/snapshot 最后删，前置步骤失败保留恢复依据。
+tsm_uninstall() {
+  local _depth=$TSM_LOCK_DEPTH _rc=0
+  _tsm_uninstall_impl "$@" || _rc=$?
+  _tsm_release_to "$_depth"
+  return $_rc
+}
+
+# 双后端残留门（H1）：双后端均无残留（rc=1）才放行；
+# 工具缺失仅在另一后端从未用过证明成立且无 boot
+# unit 残留时豁免。返回 0 放行，1 拒绝（已打印原因）。
+_tsm_uninstall_residual_gate() {
+  local backend bin rc other
+  for backend in iptables nftables; do
+    bin=$(_tsm_backend_binary "$backend")
+    if ! tsm_have "$bin"; then
+      other=$(_tsm_other_backend "$backend")
+      if _tsm_other_backend_never_used "$other" &&
+         ! _tsm_guard_boot_units_residual_present; then
+        continue
+      fi
+      printf '错误：防火墙后端 %s 的工具 %s 缺失，无法确认无 TSM 锁定残留，拒绝卸载。请安装 %s 后先 tvm unlock/audit 核查，再卸载。\n' \
+        "$backend" "$bin" "$bin" >&2
+      return 1
+    fi
+    rc=0
+    tsm_fw_residual_present "$backend" || rc=$?
+    case $rc in
+      1) ;;
+      0)
+        printf '错误：%s 存在 TSM 锁定残留（状态与规则可能脱节），拒绝卸载。先运行 tvm unlock 清理残留并 tvm audit 复核，再卸载。\n' \
+          "$backend" >&2
+        return 1 ;;
+      3)
+        printf '错误：%s INPUT 策略为 DROP（可能是锁定残留），拒绝卸载。先运行 tvm unlock 按明说确认处理，再卸载。\n' \
+          "$backend" >&2
+        return 1 ;;
+      *)
+        printf '错误：无法判定 %s 是否有 TSM 锁定残留，拒绝卸载。经救援控制台核查后先 tvm unlock/audit，再卸载。\n' \
+          "$backend" >&2
+        return 1 ;;
+    esac
+  done
+  return 0
+}
+
+_tsm_uninstall_impl() {
+  local assume_yes=0 arg
+  for arg in "$@"; do
+    case $arg in
+      --yes) assume_yes=1 ;;
+      *)
+        printf '错误：uninstall 未知参数：%s（可用：--yes）\n' "$arg" >&2
+        return 64 ;;
+    esac
+  done
+  tsm_require_root || return 1
+  local status
+  status=$(tsm_guard_status)
+  case $status in
+    pending|confirmed|rollback-failed)
+      printf '错误：guard 状态为 %s，仍在锁定/回滚失败中，拒绝卸载。先运行 tvm unlock 解锁并 tvm audit 复核，再卸载。\n' \
+        "$status" >&2
+      return 1 ;;
+  esac
+  if ! tsm_guard_status_valid "$status"; then
+    printf '错误：guard 状态未知或损坏（status=%s），拒绝卸载。先 tvm audit 核查，必要时经救援控制台手动恢复。\n' \
+      "$(tsm_strip_ctrl "$status")" >&2
+    return 1
+  fi
+  _tsm_uninstall_residual_gate || return 1
+  local unit_dir bin_link=/usr/local/bin/tvm
+  unit_dir=$(_tsm_guard_boot_unit_dir)
+  if tsm_test_mode && [[ -n ${TSM_BIN_LINK:-} ]]; then
+    bin_link=$TSM_BIN_LINK
+  fi
+  printf '将清理以下本项目落盘物：\n'
+  printf '  - 回滚计时器（systemd transient / nohup worker，含状态未记录的孤儿 timer/worker）\n'
+  printf '  - 开机 unit：%s/tsm-guard-rollback.{service,timer,socket,path} 及 enable 链接\n' "$unit_dir"
+  printf '  - confirm 基线：%s.baseline\n' "$TSM_GUARD_STATE"
+  printf '  - 全局命令入口 %s（仅当与安装器生成形态逐字节一致时）\n' "$bin_link"
+  printf '  - 恢复取证文件：%s/firewall.before-restore.*（符号链接形态保留并明说，不跟随删除）\n' "$TSM_STATE"
+  printf '  - 崩溃遗留临时文件：%s/.guard.state.*、.firewall.snapshot.*、.guard.baseline.*（符号链接保留明说）\n' "$TSM_STATE"
+  printf '  - 防火墙快照：%s（最后删除）\n' "$TSM_FW_SNAPSHOT"
+  printf '  - guard 状态：%s（最后删除）\n' "$TSM_GUARD_STATE"
+  printf '不会删除（请手动处理）：\n'
+  printf '  - 程序目录：%s（手动 rm -rf）\n' "$TSM_ROOT"
+  printf '  - 配置文件：%s（及旧 tsm.conf）\n' "$TSM_CONF"
+  printf '  - 日志及轮转：%s 与 %s.1/.2/.3\n' "$TSM_LOG" "$TSM_LOG"
+  printf '  - 单实例锁文件：%s（持锁期间删路径名会让新进程并发持锁，保留）\n' "$TSM_LOCK"
+  printf '  - 状态/配置目录本身、旧 tsm 全局入口（如存在）\n'
+  printf '  - WebDAV 数据目录、Tailscale、cloudflared、sshd/面板绑定（不会自动改回公网监听）\n'
+  if ((assume_yes == 0)); then
+    tsm_confirm_yes "确认按上清单卸载？" || {
+      printf '已取消，未做任何变更。\n'
+      return 1
+    }
+  fi
+  tsm_lock_acquire || return $?
+  if [[ $(tsm_guard_status) != "$status" ]]; then
+    printf '错误：guard 状态已变化，拒绝卸载。请重新 tvm audit。\n' >&2
+    return 1
+  fi
+  # 持锁复扫残留（确认期间残留新出现同样拒绝，零删除）
+  _tsm_uninstall_residual_gate || return 1
+  local rc=0 timer_kind timer_pid
+  timer_kind=$(tsm_guard_read timer_kind 2>/dev/null || true)
+  timer_pid=$(tsm_guard_read timer_pid 2>/dev/null || true)
+  tsm_guard_stop_timer "$timer_kind" "$timer_pid"
+  if _tsm_guard_timer_alive; then
+    printf '错误：回滚计时器停止后仍存活，卸载中止，状态/快照保留。请核查后重跑 tvm uninstall。\n' >&2
+    return 1
+  fi
+  # 孤儿计时（第二十七轮低危）：状态记录丢失的 window
+  # timer / nohup worker 不看记录一并停并复检，停不掉
+  # 中止卸载、状态/快照保留，不删恢复依据留孤儿触发。
+  if ! _tsm_guard_stop_orphan_timers; then
+    printf '错误：孤儿回滚计时清理未完全成功，卸载中止，状态/快照保留。请核查后重跑 tvm uninstall。\n' >&2
+    return 1
+  fi
+  if ! tsm_guard_uninstall_boot_units; then
+    printf '错误：开机 unit 卸载未完全成功，卸载中止，状态/快照保留。请按上文警告手动核查后重跑。\n' >&2
+    return 1
+  fi
+  if ! _tsm_guard_baseline_clear; then
+    printf '错误：confirm 基线路径异常，卸载中止，状态/快照保留。\n' >&2
+    return 1
+  fi
+  # 入口精确所有权（中危 6）：非符号链接普通文件且
+  # 内容与 run.sh 生成 wrapper 逐字节一致才删；注释
+  # 提及路径、额外行、指向他处一律保留并警告。
+  if [[ -e $bin_link || -L $bin_link ]]; then
+    local expected expected_r49 actual=""
+    # 与 run.sh 生成形态逐字一致（第四十八轮
+    # M-A′ env -i 白名单 wrapper）：单引号包路径
+    expected=$(printf "#!/usr/bin/env -S -u BASH_ENV -u ENV -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u LD_DEBUG -u LD_TRACE_LOADED_OBJECTS -u PYTHONPATH -u PYTHONHOME -u SHELLOPTS -u BASHOPTS PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --posix\n_tsm_wrap_keep=(PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \"HOME=\${HOME:-/root}\" LANG=C.UTF-8 LC_ALL=C.UTF-8 TMPDIR=/tmp)\n[[ -n \${SSH_CONNECTION:-} ]] && _tsm_wrap_keep+=(\"SSH_CONNECTION=\$SSH_CONNECTION\")\n[[ -n \${SUDO_USER:-} ]] && _tsm_wrap_keep+=(\"SUDO_USER=\$SUDO_USER\")\n[[ -n \${TSM_STATE:-} ]] && _tsm_wrap_keep+=(\"TSM_STATE=\$TSM_STATE\")\n[[ -n \${TSM_CONF:-} ]] && _tsm_wrap_keep+=(\"TSM_CONF=\$TSM_CONF\")\n[[ -n \${TSM_LOG:-} ]] && _tsm_wrap_keep+=(\"TSM_LOG=\$TSM_LOG\")\n[[ -n \${TSM_LOCK:-} ]] && _tsm_wrap_keep+=(\"TSM_LOCK=\$TSM_LOCK\")\n[[ -n \${TSM_GUARD_STATE:-} ]] && _tsm_wrap_keep+=(\"TSM_GUARD_STATE=\$TSM_GUARD_STATE\")\n[[ -n \${TSM_FW_SNAPSHOT:-} ]] && _tsm_wrap_keep+=(\"TSM_FW_SNAPSHOT=\$TSM_FW_SNAPSHOT\")\n[[ -n \${TSM_TRUST_FILE:-} ]] && _tsm_wrap_keep+=(\"TSM_TRUST_FILE=\$TSM_TRUST_FILE\")\n[[ -n \${TSM_CLOUDFLARED_CONF:-} ]] && _tsm_wrap_keep+=(\"TSM_CLOUDFLARED_CONF=\$TSM_CLOUDFLARED_CONF\")\nexec /usr/bin/env -i \"\${_tsm_wrap_keep[@]}\" /bin/bash --posix '%s/scripts/tvm-manager.sh' \"\$@\"\n" \
+      "$TSM_ROOT")
+    expected_r49=$(printf "#!/usr/bin/env -S -u BASH_ENV -u ENV -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u LD_TRACE_LOADED_OBJECTS -u PYTHONPATH -u PYTHONHOME -u SHELLOPTS -u BASHOPTS PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --posix\n_tsm_wrap_keep=(PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \"HOME=\${HOME:-/root}\" LANG=C.UTF-8 LC_ALL=C.UTF-8 TMPDIR=/tmp)\n[[ -n \${SSH_CONNECTION:-} ]] && _tsm_wrap_keep+=(\"SSH_CONNECTION=\$SSH_CONNECTION\")\n[[ -n \${SUDO_USER:-} ]] && _tsm_wrap_keep+=(\"SUDO_USER=\$SUDO_USER\")\n[[ -n \${TSM_STATE:-} ]] && _tsm_wrap_keep+=(\"TSM_STATE=\$TSM_STATE\")\n[[ -n \${TSM_CONF:-} ]] && _tsm_wrap_keep+=(\"TSM_CONF=\$TSM_CONF\")\n[[ -n \${TSM_LOG:-} ]] && _tsm_wrap_keep+=(\"TSM_LOG=\$TSM_LOG\")\n[[ -n \${TSM_LOCK:-} ]] && _tsm_wrap_keep+=(\"TSM_LOCK=\$TSM_LOCK\")\n[[ -n \${TSM_GUARD_STATE:-} ]] && _tsm_wrap_keep+=(\"TSM_GUARD_STATE=\$TSM_GUARD_STATE\")\n[[ -n \${TSM_FW_SNAPSHOT:-} ]] && _tsm_wrap_keep+=(\"TSM_FW_SNAPSHOT=\$TSM_FW_SNAPSHOT\")\n[[ -n \${TSM_TRUST_FILE:-} ]] && _tsm_wrap_keep+=(\"TSM_TRUST_FILE=\$TSM_TRUST_FILE\")\n[[ -n \${TSM_CLOUDFLARED_CONF:-} ]] && _tsm_wrap_keep+=(\"TSM_CLOUDFLARED_CONF=\$TSM_CLOUDFLARED_CONF\")\nexec /usr/bin/env -i \"\${_tsm_wrap_keep[@]}\" /bin/bash --posix '%s/scripts/tvm-manager.sh' \"\$@\"\n" \
+      "$TSM_ROOT")
+    # 旧形态 wrapper（第四十九轮 env -i 形态、
+    # 第四十八轮 env -i 形态、第四十七轮 env
+    # -u 形态与第四十七轮前形态）同样是本安
+    # 装器产物，卸载认五形态逐字节一致才删。
+    local expected_r48 expected_r47 expected_old
+    expected_r48=$(printf "#!/usr/bin/env -S -u BASH_ENV -u ENV -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u LD_DEBUG -u PYTHONPATH -u PYTHONHOME -u SHELLOPTS -u BASHOPTS PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --posix\n_tsm_wrap_keep=(PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \"HOME=\${HOME:-/root}\" LANG=C.UTF-8 LC_ALL=C.UTF-8 TMPDIR=/tmp)\n[[ -n \${SSH_CONNECTION:-} ]] && _tsm_wrap_keep+=(\"SSH_CONNECTION=\$SSH_CONNECTION\")\n[[ -n \${SUDO_USER:-} ]] && _tsm_wrap_keep+=(\"SUDO_USER=\$SUDO_USER\")\n[[ -n \${TSM_STATE:-} ]] && _tsm_wrap_keep+=(\"TSM_STATE=\$TSM_STATE\")\n[[ -n \${TSM_CONF:-} ]] && _tsm_wrap_keep+=(\"TSM_CONF=\$TSM_CONF\")\n[[ -n \${TSM_LOG:-} ]] && _tsm_wrap_keep+=(\"TSM_LOG=\$TSM_LOG\")\n[[ -n \${TSM_LOCK:-} ]] && _tsm_wrap_keep+=(\"TSM_LOCK=\$TSM_LOCK\")\n[[ -n \${TSM_GUARD_STATE:-} ]] && _tsm_wrap_keep+=(\"TSM_GUARD_STATE=\$TSM_GUARD_STATE\")\n[[ -n \${TSM_FW_SNAPSHOT:-} ]] && _tsm_wrap_keep+=(\"TSM_FW_SNAPSHOT=\$TSM_FW_SNAPSHOT\")\n[[ -n \${TSM_TRUST_FILE:-} ]] && _tsm_wrap_keep+=(\"TSM_TRUST_FILE=\$TSM_TRUST_FILE\")\n[[ -n \${TSM_CLOUDFLARED_CONF:-} ]] && _tsm_wrap_keep+=(\"TSM_CLOUDFLARED_CONF=\$TSM_CLOUDFLARED_CONF\")\nexec /usr/bin/env -i \"\${_tsm_wrap_keep[@]}\" /bin/bash --posix '%s/scripts/tvm-manager.sh' \"\$@\"\n" \
+      "$TSM_ROOT")
+    expected_r47=$(printf "#!/bin/bash\nexec /usr/bin/env -u BASH_ENV -u ENV -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT -u PYTHONPATH -u PYTHONHOME /bin/bash '%s/scripts/tvm-manager.sh' \"\$@\"\n" \
+      "$TSM_ROOT")
+    expected_old=$(printf "#!/usr/bin/env bash\nexec bash '%s/scripts/tvm-manager.sh' \"\$@\"\n" \
+      "$TSM_ROOT")
+    [[ -f $bin_link && ! -L $bin_link ]] && actual=$(cat -- "$bin_link" 2>/dev/null)
+    if [[ -f $bin_link && ! -L $bin_link &&
+          ( $actual == "${expected%$'\n'}" ||
+            $actual == "${expected_r49%$'\n'}" ||
+            $actual == "${expected_r48%$'\n'}" ||
+            $actual == "${expected_r47%$'\n'}" ||
+            $actual == "${expected_old%$'\n'}" ) ]]; then
+      rm -f -- "$bin_link" || rc=1
+      if [[ -e $bin_link || -L $bin_link ]]; then
+        printf '警告：全局命令入口 %s 删除失败，请手动删除。\n' "$bin_link" >&2
+        rc=1
+      fi
+    else
+      printf '警告：%s 不是本安装器生成的入口形态（或为符号链接/目录），保留不删，请人工核查。\n' \
+        "$bin_link" >&2
+      rc=1
+    fi
+  fi
+  local evidence
+  for evidence in "$TSM_STATE"/firewall.before-restore.*; do
+    if [[ -L $evidence ]]; then
+      printf '警告：恢复取证路径 %s 是符号链接，保留不删请人工核查。\n' \
+        "$evidence" >&2
+      rc=1
+      continue
+    fi
+    [[ -f $evidence ]] || continue
+    rm -f -- "$evidence" || rc=1
+  done
+  local tmpf
+  for tmpf in "$TSM_STATE"/.guard.state.* \
+              "$TSM_STATE"/.firewall.snapshot.* \
+              "$TSM_STATE"/.guard.baseline.*; do
+    if [[ -L $tmpf ]]; then
+      printf '警告：临时文件路径 %s 是符号链接，保留不删请人工核查。\n' \
+        "$tmpf" >&2
+      rc=1
+    elif [[ -f $tmpf ]]; then
+      rm -f -- "$tmpf" || rc=1
+    fi
+  done
+  # state/snapshot 最后删，类型异常不盲删
+  local f
+  for f in "$TSM_FW_SNAPSHOT" "$TSM_GUARD_STATE"; do
+    if [[ -L $f ]] || { [[ -e $f ]] && [[ ! -f $f ]]; }; then
+      printf '警告：%s 是符号链接或非普通文件，保留不删，请人工核查。\n' "$f" >&2
+      rc=1
+      continue
+    fi
+    rm -f -- "$f" || rc=1
+    if [[ -e $f || -L $f ]]; then
+      printf '警告：%s 删除失败，请手动删除。\n' "$f" >&2
+      rc=1
+    fi
+  done
+  if ((rc == 0)); then
+    printf '卸载完成。程序目录、配置、日志与锁文件保留在原处，见上清单手动删除；sshd/面板绑定未改动，公网监听不会自动恢复。\n'
+  else
+    printf '卸载未完全成功（见上警告），请手动核查后重跑 tvm uninstall。\n' >&2
+  fi
+  return $rc
+}
+
+# 残留文件清理（第二十八轮中危）：unlock 成功后
+# confirm 基线、崩溃遗留临时文件一并清；符号链接
+# 形态（基线/临时/取证）不跟随不盲删，明说保留
+# 并返回 1，调用方不报完全成功。取证普通文件在
+# unlock 时保留（uninstall 才删）。
+_tsm_guard_cleanup_residual_files() {
+  local rc=0 f
+  if ! _tsm_guard_baseline_clear; then
+    printf '警告：confirm 基线路径异常（符号链接/非普通文件），保留不删请人工核查：%s\n' \
+      "$(_tsm_guard_baseline_path)" >&2
+    rc=1
+  fi
+  for f in "$TSM_STATE"/.guard.state.* \
+           "$TSM_STATE"/.firewall.snapshot.* \
+           "$TSM_STATE"/.guard.baseline.*; do
+    if [[ -L $f ]]; then
+      printf '警告：临时文件路径是符号链接，保留不删请人工核查：%s\n' \
+        "$f" >&2
+      rc=1
+    elif [[ -f $f ]]; then
+      rm -f -- "$f" || rc=1
+    fi
+  done
+  for f in "$TSM_STATE"/firewall.before-restore.*; do
+    if [[ -L $f ]]; then
+      printf '警告：恢复取证路径是符号链接，保留不删请人工核查：%s\n' \
+        "$f" >&2
+      rc=1
+    fi
+  done
+  return $rc
 }
 
 tsm_unlock() {
@@ -6997,6 +9943,10 @@ _tsm_unlock_execute() {
       return 0
     fi
     printf '当前未处于锁定状态（guard status=%s）且无残留锁定规则，无需解锁。\n' "$status"
+    _tsm_guard_cleanup_residual_files || {
+      printf '错误：残留文件清理未完全成功（见上），未报完全成功。请人工核查后重跑 tvm unlock/uninstall。\n' >&2
+      return 1
+    }
     return 0
   fi
   # own-backend nft 恢复计划整表删除最后一道：未经锁外明说
@@ -7094,7 +10044,11 @@ _tsm_unlock_execute() {
       printf '错误：锁定改动已撤销且状态已写 unlocked，但开机 unit 卸载失败，未报完全成功。请核查 systemd unit/drop-in/遮蔽文件后重跑 tvm unlock 重试卸载。\n' >&2
       return 1
     fi
-    log_info "已解锁，锁定改动已撤销。"
+    if ! _tsm_guard_cleanup_residual_files; then
+      printf '错误：锁定改动已撤销且状态已写 unlocked，但残留文件清理未完全成功（见上），未报完全成功。请人工核查后重跑 tvm unlock/uninstall。\n' >&2
+      return 1
+    fi
+    log_ok "已解锁，锁定改动已撤销。"
     printf '已解锁。\n'
     return 0
   fi
@@ -7124,18 +10078,51 @@ _tsm_unlock_impl() {
   _tsm_unlock_scan || return 1
   local cand
   if ((dry_run)); then
+    # dry-run 口径对齐正式 unlock（第二十八轮中危）：
+    # 正式会拒绝/不报完全成功的情形（非 root、另一
+    # 后端无法判定、refuse 模式、foreign 快照）dry-run
+    # 退出码同样非零并明说，不再恒 0 误导自动化。
+    local dry_rc=0
     printf '== 解锁 dry-run（候选后端=%s，guard status=%s，不执行）==\n' \
       "${candidates[*]}" "$status"
+    if ! tsm_test_mode && [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+      printf '预检未过：当前非 root，正式 unlock 须 sudo 运行（dry-run 计划仅供预览）。\n' >&2
+      dry_rc=1
+    fi
     if [[ -n $missing_other ]]; then
       printf '警告：另一后端（%s）工具缺失，无法判定其残留；正式 unlock 不会报完全成功，请先安装 %s 包。已知后端清理后将停计时并卸载开机 unit 进入不重锁中间态。\n' \
         "$missing_other" "$missing_other"
+      dry_rc=1
+    elif ((unknown_backend)); then
+      printf '警告：另一后端残留无法判定，正式 unlock 不会报完全成功。\n'
+      dry_rc=1
     fi
     if _tsm_unlock_nft_delete_possible; then
       printf '注意：nft 解锁/残留清理将整表删除 table inet tsm 与 table inet tsmhold，正式 unlock 时须单独明说确认（own-backend 与另一后端残留一律）。\n'
     fi
+    case $mode in
+      refuse-confirmed-like)
+        printf 'guard 状态形似 confirmed 但损坏（status=%s）。正式 unlock 将拒绝；核查后修正 status 再 unlock。\n' \
+          "$(tsm_strip_ctrl "$status")" >&2
+        return 1
+        ;;
+      refuse-unknown)
+        printf 'guard 状态未知或损坏（status=%s），正式 unlock 将拒绝。\n' \
+          "$(tsm_strip_ctrl "$status")" >&2
+        return 1
+        ;;
+      refuse-unknown-backend)
+        printf '另一后端残留无法判定，正式 unlock 将拒绝报解锁成功（见上）。\n' >&2
+        return 1
+        ;;
+    esac
     case $class in
       none|unlocked|rolled-back)
         if ((${#residual_backends[@]} > 0)); then
+          if _tsm_guard_snapshot_contaminated nftables; then
+            printf '警告：快照含 foreign 同名表，正式 unlock 残留清理将拒绝整表删除，须经救援控制台手动核查。\n' >&2
+            dry_rc=1
+          fi
           printf '状态未锁但存在残留锁定规则，unlock 将按残留清理计划执行：\n'
           for cand in "${residual_backends[@]}"; do
             tsm_fw_residual_cleanup_plan "$cand"
@@ -7147,25 +10134,32 @@ _tsm_unlock_impl() {
           done
         else
           printf '未锁定且无残留锁定规则，无需解锁。\n'
+          if _tsm_guard_boot_units_residual_present; then
+            printf '注意：开机 unit 残留，正式 unlock 将先卸载残留 unit，卸载失败不报成功。\n'
+          fi
         fi
         ;;
       pending|pending-like|confirmed|rollback-failed)
         printf '将按快照撤销本项目锁定改动：%s\n' "$TSM_FW_SNAPSHOT"
         tsm_fw_unlock_plan "$backend"
-        printf '快照不可用/恢复失败时，unlock 将在拿锁前预先确认并转残留清理（删本项目链/跳转、INPUT 策略恢复 ACCEPT）。\n'
-        ;;
-      confirmed-like)
-        printf 'guard 状态形似 confirmed 但损坏（status=%s）。核查后修正 status 再 unlock。\n' \
-          "$(tsm_strip_ctrl "$status")" >&2
-        return 1
-        ;;
-      *)
-        printf 'guard 状态未知或损坏（status=%s），拒绝 unlock。\n' \
-          "$(tsm_strip_ctrl "$status")" >&2
-        return 1
+        if [[ ! -f $TSM_FW_SNAPSHOT ]] ||
+           ! tsm_fw_snapshot_validate "$backend" 2>/dev/null; then
+          printf '注意：快照当前不可用（无/坏/不信任），正式 unlock 将在拿锁前预先确认并转残留清理（删本项目链/跳转、INPUT 策略恢复 ACCEPT）。\n'
+          if _tsm_guard_snapshot_contaminated "$backend"; then
+            printf '警告：快照含 foreign/污染痕迹，残留清理整表删除将被拒绝，须经救援控制台手动核查。\n' >&2
+            dry_rc=1
+          fi
+        else
+          printf '快照可用；恢复失败时 unlock 将在拿锁前预先确认并转残留清理（删本项目链/跳转、INPUT 策略恢复 ACCEPT）。\n'
+        fi
         ;;
     esac
-    return 0
+    if ((dry_rc == 0)); then
+      printf 'dry-run 预检通过（未验证：交互确认、真实规则恢复与 unit 卸载结果）。\n'
+    else
+      printf 'dry-run 预检未完全通过：正式 unlock 将被拒绝或不报完全成功（见上）。\n' >&2
+    fi
+    return $dry_rc
   fi
   tsm_require_root || return 1
   # 状态分类统一出路（审计 H2/M6/M7/M10）+ 提示持锁修复
@@ -7226,12 +10220,34 @@ _tsm_unlock_impl() {
   return 1
 }
 
+# list-timers 一行 NEXT 列解析（第二十七轮中危 3）：
+# NEXT 形态为「星期 日期 时间 时区」四 token，n/a/-
+# 表示无下次触发。输出 epoch 秒；解析失败返回 1。
+_tsm_guard_timer_next_epoch() { # list-timers 行
+  local -a fields=()
+  read -ra fields <<<"$1"
+  ((${#fields[@]} >= 4)) || return 1
+  [[ ${fields[1]} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] ||
+    return 1
+  [[ ${fields[2]} =~ ^[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] ||
+    return 1
+  local epoch
+  epoch=$(date -d "${fields[1]} ${fields[2]} ${fields[3]}" \
+    +%s 2>/dev/null) || return 1
+  [[ $epoch =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$epoch"
+}
+
 # 计时器存活判定（第十四轮低危，audit 用）：pending 未
 # 到期时回滚计时必须真实存在——nohup 查 pid 存活、非
 # 僵尸且 cmdline 属本工具 worker；systemd 查 window
-# timer 是否仍在 list-timers 中；kind 缺失/未知/查不到
-# 一律按不存活计，audit 报红不假绿。test kind 只查 pid
-# 存活（假计时器 cmdline 形态由测试定义）。
+# timer 是否仍在 list-timers 中且其 NEXT 触发时刻与
+# 当前 deadline 比对（第二十七轮中危 3：任意旧 window
+# timer 在场不算存活，过期/不匹配的旧 timer 到期只会
+# 触发与本窗口无关的判定；容差 300s 吸收武装耗时与
+# timer 精度）；kind 缺失/未知/查不到一律按不存活计，
+# audit 报红不假绿。test kind 只查 pid 存活（假计时器
+# cmdline 形态由测试定义）。
 _tsm_guard_timer_alive() {
   local kind pid cmdline stat_content stat_rest units
   kind=$(tsm_guard_read timer_kind 2>/dev/null || true)
@@ -7254,12 +10270,29 @@ _tsm_guard_timer_alive() {
       ;;
     systemd)
       tsm_systemd_available || return 1
-      units=$(tsm_timeout 10 systemctl list-timers \
+      local deadline now line next_epoch
+      deadline=$(tsm_guard_read deadline_epoch 2>/dev/null ||
+        true)
+      now=$(date +%s)
+      tsm_guard_deadline_check "$deadline" "$now" ||
+        return 1
+      units=$(tsm_timeout 10 tsm_cmd systemctl list-timers \
         'tsm-guard-rollback-window*.timer' --no-legend \
         --no-pager 2>/dev/null) || return 1
       # 只认自有武装形态 timer（第二十二轮 6）：异名
       # window timer 在场不算回滚计时存活，不误报。
-      [[ $units =~ (^|[^A-Za-z0-9_.-])tsm-guard-rollback-window-[0-9]+-[0-9]+(-retry)?\.timer([^A-Za-z0-9_.-]|$) ]]
+      # 且 NEXT 须与 deadline 比对（第二十七轮中危 3）。
+      while IFS= read -r line; do
+        [[ $line =~ (^|[^A-Za-z0-9_.-])tsm-guard-rollback-window-[0-9]+-[0-9]+(-retry)?\.timer([^A-Za-z0-9_.-]|$) ]] ||
+          continue
+        next_epoch=$(_tsm_guard_timer_next_epoch "$line") ||
+          continue
+        if ((next_epoch >= 10#$deadline - 300 &&
+             next_epoch <= 10#$deadline + 300)); then
+          return 0
+        fi
+      done <<<"$units"
+      return 1
       ;;
     *) return 1 ;;
   esac
@@ -7292,6 +10325,25 @@ tsm_guard_audit_check() {
         printf '[不一致] guard 状态为 %s 但后端未知或损坏（backend=%s）。\n' \
           "$status" "$(tsm_strip_ctrl "${backend:-空}")"
         rc=2
+      elif [[ $status == rollback-failed ]]; then
+        local _shape_rc=0
+        _tsm_guard_evidence_shape_check "$status" \
+          2>/dev/null || _shape_rc=$?
+        if ((_shape_rc == 1)); then
+          printf '[不一致] guard 状态证据字段缺失或畸形（state_format 标记/代次/哈希被剥离或改动），confirm/repair 将拒绝。经救援控制台核查后 tvm unlock/重新 lock。\n'
+          rc=2
+        fi
+      else
+        # 内容级证据校验（第三十一轮 A3）：快照缺失/
+        # 代次/哈希不符/字段全剥（含 legacy 无证据）
+        # 一律 rc=2 有输出，证据不足不报干净。
+        local _ev_out=""
+        if ! _ev_out=$(_tsm_guard_evidence_content_check \
+              "$backend" "$status" 2>&1); then
+          printf '[不一致] guard %s 证据校验未过：%s\n' \
+            "$status" "$_ev_out"
+          rc=2
+        fi
       fi
       ;;
   esac
@@ -7300,10 +10352,11 @@ tsm_guard_audit_check() {
   if [[ $status == confirmed || $status == pending ]]; then
     if ! tsm_systemd_available; then
       # 无 systemd 时锁定不跨重启（低危）：audit 不许全绿掩盖
-      printf '[注意] guard 状态为 %s，但 systemd 不可用，锁定不跨重启，重启后规则丢失且无开机兜底。\n' "$status"
+      printf '[注意] guard 状态为 %s，但%s，锁定不跨重启，重启后规则丢失且无开机兜底。\n' \
+        "$status" "$(_tsm_systemd_unavailable_reason)"
       ((rc < 1)) && rc=1
     elif ! tsm_guard_boot_units_ok; then
-      printf '[不一致] guard 状态为 %s，但开机兜底 unit 缺失或内容损坏，重启后锁定/回滚无兜底。运行 tvm confirm 补装或经救援控制台核查。\n' "$status"
+      printf '[不一致] guard 状态为 %s，但开机兜底 unit 缺失或内容损坏，重启后锁定/回滚无兜底。运行 tvm repair 补装或经救援控制台核查。\n' "$status"
       rc=2
     fi
   fi

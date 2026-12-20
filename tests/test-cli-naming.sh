@@ -20,7 +20,8 @@ for manager in tvm-manager.sh tsm-manager.sh; do
     *"用法：tvm [子命令]"*) echo "ok - $manager 帮助使用 tvm" ;;
     *) echo "FAIL - $manager 帮助使用 tvm"; fail=1 ;;
   esac
-  check "$manager version" 'tailscale-vps-manager 0.0.0' "$(bash "scripts/$manager" version)"
+  check "$manager version 首行" "tailscale-vps-manager $(cat VERSION)" \
+    "$(bash "scripts/$manager" version | head -n 1)"
   rc=0; bash "scripts/$manager" help extra >/dev/null 2>&1 || rc=$?
   check "$manager 转发参数与退出码" 64 "$rc"
 done
@@ -50,9 +51,13 @@ unit=tsm-guard-rollback-window-123-456.service
 for manager in tvm-manager.sh tsm-manager.sh; do
   rc=0; _tsm_guard_exec_refs_bootcheck "/opt/scripts/$manager _guard-bootcheck" || rc=$?
   check "$manager guard 触发识别" 0 "$rc"
-  printf '[Service]\nExecStart=/usr/bin/env -i PATH=/usr/bin:/bin bash /opt/scripts/%s _guard-bootcheck\n' \
-    "$manager" >"$TSM_STATE/systemd/transient/$unit"
+  printf '[Service]\nExecStart=/usr/bin/env -i %s bash %s/%s _guard-bootcheck\n' \
+    "$(_tsm_guard_exec_env_assignments | tr '\n' ' ')" "$TSM_SCRIPTS_DIR" "$manager" >"$TSM_STATE/systemd/transient/$unit"
   rc=0; _tsm_guard_own_transient_window "$TSM_STATE/systemd/transient" "$unit" || rc=$?
   check "$manager 自有 transient 兼容" 0 "$rc"
 done
+ln -s "$TSM_STATE/missing-target.conf" "$TSM_STATE/dangling.conf"
+rc=0; TSM_CONF=$TSM_STATE/dangling.conf tsm_conf_load 2>/dev/null || rc=$?
+check "第二十三轮低危 悬空配置符号链接拒绝加载" 1 "$rc"
+rm -f "$TSM_STATE/dangling.conf"
 exit "$fail"

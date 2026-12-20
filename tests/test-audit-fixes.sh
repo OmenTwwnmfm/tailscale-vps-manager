@@ -46,7 +46,11 @@ rc=0; tsm_tailscale_lock_preconditions >/dev/null 2>&1 || rc=$?
 check "上游省略 KeyExpiry 在线节点可以锁网" 0 "$rc"
 rc=0; tsm_tailscale_report >/dev/null 2>&1 || rc=$?
 check "上游省略 KeyExpiry 在线节点体检健康" 0 "$rc"
-for value in null '""' false 0 '"2030-01-01T00:00:00Z"'; do
+# 显式 null 与省略同义（第二十三轮低危）
+FAKE_TS_JSON='{"BackendState":"Running","Self":{"Online":true,"TailscaleIPs":["100.101.102.104"],"KeyExpiry":null}}'
+rc=0; tsm_tailscale_lock_preconditions >/dev/null 2>&1 || rc=$?
+check "KeyExpiry 显式 null 与省略一致可锁网" 0 "$rc"
+for value in '""' false 0 '"2030-01-01T00:00:00Z"'; do
   FAKE_TS_JSON="{\"BackendState\":\"Running\",\"Self\":{\"Online\":true,\"TailscaleIPs\":[\"100.101.102.104\"],\"KeyExpiry\":$value}}"
   rc=0; tsm_tailscale_lock_preconditions >/dev/null 2>&1 || rc=$?
   check "KeyExpiry 显式异常或有限时间 $value 拒绝锁网" 1 "$rc"
@@ -62,9 +66,9 @@ for FAKE_TS_JSON in \
   rc=0; tsm_tailscale_lock_preconditions >/dev/null 2>&1 || rc=$?
   check "缺失过期字段但状态无效仍拒绝 $FAKE_TS_JSON" 1 "$rc"
   rc=0; tsm_tailscale_report >/dev/null 2>&1 || rc=$?
-  check "缺失过期字段但状态无效体检不健康" 1 "$rc"
+  check "缺失过期字段但状态无效体检不健康 $FAKE_TS_JSON" 1 "$rc"
 done
-FAKE_TS_JSON='{"BackendState":"Running","Self":{"Online":true,"TailscaleIPs":["fd7a:115c:a1e0::104"]}}'
+FAKE_TS_JSON='{"BackendState":"Running","Self":{"Online":true,"TailscaleIPs":["100.101.102.104","fd7a:115c:a1e0::104"]}}'
 rc=0; tsm_tailscale_report >/dev/null 2>&1 || rc=$?
 check "IPv6 上游省略 KeyExpiry 体检健康" 0 "$rc"
 
@@ -78,7 +82,7 @@ for action in 'fwd to "eth1"' 'dup to "eth1"' 'dup to "eth1" dnat to 172.17.0.2:
   for label in 'nft ' '另一后端（nftables）'; do
     rc=0; output=$(_tsm_audit_nft_dnat_report "$ruleset" 0 "$label") || rc=$?
     check "完整锁定仍报告 ingress $action 暴露 ($label)" 2 "$rc"
-    check "ingress 转发不再宣称已阻断" 0 "$(printf '%s\n' "$output" | grep -c '当前被转发锁定挡住' || true)"
+    check "ingress 转发不再宣称已阻断 $action ($label)" 0 "$(printf '%s\n' "$output" | grep -c '当前被转发锁定挡住' || true)"
   done
 done
 ruleset='table netdev mirror {
@@ -125,20 +129,24 @@ check "SSH 配置与运行中地址端口进程一致通过" 0 "$rc"
 for FAKE_SS in \
   'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process' \
   'tcp LISTEN 0 128 100.101.102.104:2222 0.0.0.0:* users:(("sshd",pid=100,fd=3))' \
-  'tcp LISTEN 0 128 100.101.102.105:22 0.0.0.0:* users:(("sshd",pid=100,fd=3))' \
   'tcp LISTEN 0 128 100.101.102.104:22 0.0.0.0:* users:(("node",pid=100,fd=3))' \
   'tcp LISTEN 0 128 100.101.102.104:22 0.0.0.0:*' \
   'tcp LISTEN 0 128 100.101.102.104:22 0.0.0.0:* users:(("systemd",pid=1,fd=3))' \
   'udp UNCONN 0 0 100.101.102.104:22 0.0.0.0:* users:(("sshd",pid=100,fd=3))'; do
   rc=0; output=$(tsm_sshd_bind_check) || rc=$?
   check "SSH 缺少匹配 TCP sshd 实际监听拒绝 $FAKE_SS" 1 "$rc"
-  check "未核实监听不宣称监听实存" 0 "$(printf '%s\n' "$output" | grep -c '监听实存' || true)"
+  check "未核实监听不宣称监听实存 $FAKE_SS" 0 "$(printf '%s\n' "$output" | grep -c '监听实存' || true)"
 done
+# 非归属 100.64 地址监听（第二十五轮归属校验）：不算
+# tailnet，按公网暴露 rc=2，不再是缺失匹配 rc=1。
+FAKE_SS='tcp LISTEN 0 128 100.101.102.105:22 0.0.0.0:* users:(("sshd",pid=100,fd=3))'
+rc=0; tsm_sshd_bind_check >/dev/null 2>&1 || rc=$?
+check "SSH 非归属 CGNAT 地址监听判公网暴露" 2 "$rc"
 for FAKE_SS in \
   'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=100,fd=3))' \
   'tcp LISTEN 0 128 [::]:22 [::]:* users:(("sshd",pid=100,fd=3))'; do
   rc=0; tsm_sshd_bind_check >/dev/null 2>&1 || rc=$?
-  check "SSH 未重载仍公网监听判不合规" 2 "$rc"
+  check "SSH 未重载仍公网监听判不合规 $FAKE_SS" 2 "$rc"
 done
 FAKE_SS='Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
 tcp LISTEN 0 128 100.101.102.104:22 0.0.0.0:* users:(("sshd",pid=100,fd=3))
@@ -148,7 +156,7 @@ check "SSH 匹配监听与额外公网监听并存仍不合规" 2 "$rc"
 rc=0; FAKE_RUNSSH=true tsm_sshd_bind_check >/dev/null 2>&1 || rc=$?
 check "Tailscale SSH 不掩盖 sshd 实际公网监听" 2 "$rc"
 FAKE_SS='Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process'
-FAKE_TS_JSON='{"BackendState":"Running","Self":{"Online":true,"TailscaleIPs":["100.101.102.104"]}}'
+FAKE_TS_JSON='{"BackendState":"Running","Self":{"Online":true,"TailscaleIPs":["100.101.102.104","fd7a:115c:a1e0::104"]}}'
 rc=0; tsm_tailscale_lock_preconditions >/dev/null 2>&1 || rc=$?
 check "上游正常节点但 sshd 未运行仍拒绝锁网" 1 "$rc"
 FAKE_SS='LISTEN 0 128 [fd7a:115c:a1e0::104]:2222 [::]:* users:(("sshd-session",pid=100,fd=3))'
