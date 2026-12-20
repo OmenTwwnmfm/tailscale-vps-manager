@@ -101,8 +101,10 @@ jobs:
             run.sh scripts/*-manager.sh scripts/tvm-common.sh scripts/lib/*.sh tests/*.sh .github/scripts/*.sh
       - name: bash syntax
         run: |
+          syntax_failed=0
           for script in run.sh scripts/*.sh scripts/lib/*.sh tests/*.sh .github/scripts/*.sh; do
-            bash -n "$script"
+            bash -n "$script" || syntax_failed=1
           done
+          exit "$syntax_failed"
       - name: tests
         run: bash tests/check.sh

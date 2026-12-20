@@ -1037,7 +1037,7 @@ check_contains "M6 恢复计划撤 hold" "iptables -w 5 -X TSM-HOLD" "$(tsm_fw_u
 # --- 第五轮 M4：ip6tables 缺失且 IPv6 禁用，计划无 v6 命令 ---
 rc=0
 (
-  tsm_have() { case $1 in ip6tables) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+  tsm_have() { [[ $1 != ip6tables ]] && command -v "$1" >/dev/null 2>&1; }
   tsm_ipv6_enabled() { return 1; }
   plan_no6=$(tsm_fw_plan iptables)
   [[ $plan_no6 != *ip6tables* ]] || exit 3
@@ -1128,11 +1128,11 @@ rc=0; FAKE_LOCKED=1 tsm_guard_lock_intact iptables || rc=$?
 check "M11 lock_intact 锁定完整" 0 "$rc"
 rc=0; FAKE_LOCKED=0 tsm_guard_lock_intact iptables || rc=$?
 check "M11 lock_intact 未锁不完整" 1 "$rc"
-tsm_have() { case $1 in ip6tables) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+tsm_have() { [[ $1 != ip6tables ]] && command -v "$1" >/dev/null 2>&1; }
 tsm_ipv6_enabled() { return 0; }
 rc=0; FAKE_LOCKED=1 tsm_guard_lock_intact iptables || rc=$?
 check "M6 lock_intact IPv6 缺 ip6tables 不完整" 1 "$rc"
-tsm_have() { case $1 in iptables|ip6tables|nft) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+tsm_have() { [[ $1 != iptables && $1 != ip6tables && $1 != nft ]] && command -v "$1" >/dev/null 2>&1; }
 rc=0; tsm_guard_lock_intact iptables || rc=$?
 check "M6 lock_intact 双缺失不完整" 1 "$rc"
 rc=0; tsm_guard_lock_intact nftables || rc=$?
@@ -1146,7 +1146,7 @@ tsm_ipv6_enabled() { [[ -e /proc/net/if_inet6 ]]; }
 # IPv6 禁用 + 无 ip6tables：计划生成成功且无 v6 命令
 rc=0
 (
-  tsm_have() { case $1 in ip6tables) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+  tsm_have() { [[ $1 != ip6tables ]] && command -v "$1" >/dev/null 2>&1; }
   tsm_ipv6_enabled() { return 1; }
   plan_reapply_no6=$(tsm_fw_reapply_plan iptables) || exit 3
   # 警告注释可提 ip6tables，但不许有 ip6tables 命令行
@@ -1276,14 +1276,14 @@ check "M10 TSM_LOCK 系统路径拒绝" 1 "$rc"
 # --- 第七轮 H1：IPv6 启用无 ip6tables 重应用失败，不假成功 ---
 rc=0
 (
-  tsm_have() { case $1 in ip6tables) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+  tsm_have() { [[ $1 != ip6tables ]] && command -v "$1" >/dev/null 2>&1; }
   tsm_ipv6_enabled() { return 0; }
   tsm_fw_reapply_plan iptables >/dev/null 2>&1
 ) || rc=$?
 check "H1 IPv6启用无 ip6tables 重应用计划失败" 1 "$rc"
 rc=0
 (
-  tsm_have() { case $1 in ip6tables) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+  tsm_have() { [[ $1 != ip6tables ]] && command -v "$1" >/dev/null 2>&1; }
   tsm_ipv6_enabled() { return 0; }
   tsm_guard_lock_intact() { return 1; }
   tsm_guard_reapply_lock iptables >/dev/null 2>&1
@@ -1451,7 +1451,7 @@ out_text=$(
   tsm_fw_residual_present() { return 0; }
   tsm_confirm_yes() {
     printf '%s\n' "$1" >>"$TSM_STATE/prompts.log"
-    case $1 in *整表删除*) return 1 ;; *) return 0 ;; esac
+    [[ $1 != *整表删除* ]]
   }
   tsm_unlock 2>&1
 ) || rc=$?
@@ -1514,7 +1514,7 @@ rm -f "$TSM_GUARD_STATE" "$TSM_FW_SNAPSHOT"
 rc=0
 out_text=$(
   export TSM_FW_BACKEND=iptables
-  tsm_have() { case $1 in nft) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+  tsm_have() { [[ $1 != nft ]] && command -v "$1" >/dev/null 2>&1; }
   tsm_tailscale_lock_preconditions() { printf '100.101.102.103'; }
   tsm_lock --yes-i-have-rescue-console 2>&1
 ) || rc=$?
@@ -1529,7 +1529,7 @@ rm -rf "$TSM_STATE/systemd"
 rc=0
 (
   export TSM_FW_BACKEND=iptables
-  tsm_have() { case $1 in nft) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+  tsm_have() { [[ $1 != nft ]] && command -v "$1" >/dev/null 2>&1; }
   tsm_tailscale_lock_preconditions() { printf '100.101.102.103'; }
   # 应用后复验夹具（第二十七轮中危 5）：假执行器不落规则
   tsm_guard_lock_intact() { return 0; }
@@ -1542,7 +1542,7 @@ tsm_fw_snapshot iptables
 tsm_guard_write_state iptables 0 0 confirmed ""
 rc=0
 out_text=$(
-  tsm_have() { case $1 in nft) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+  tsm_have() { [[ $1 != nft ]] && command -v "$1" >/dev/null 2>&1; }
   tsm_fw_residual_present() { return 0; }
   tsm_confirm_yes() { return 0; }
   tsm_unlock 2>&1
@@ -1554,7 +1554,7 @@ check "第八轮4 unlock 状态保留可重试" "confirmed" "$(tsm_guard_read st
 tsm_guard_write_state iptables 0 0 unlocked ""
 rc=0
 (
-  tsm_have() { case $1 in nft) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+  tsm_have() { [[ $1 != nft ]] && command -v "$1" >/dev/null 2>&1; }
   tsm_fw_residual_present() { return 1; }
   tsm_unlock </dev/null
 ) >/dev/null 2>&1 || rc=$?
@@ -1844,7 +1844,7 @@ tsm_guard_install_boot_units
 tsm_guard_write_state iptables 0 0 confirmed ""
 rc=0
 out_text=$(
-  tsm_have() { case $1 in nft) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+  tsm_have() { [[ $1 != nft ]] && command -v "$1" >/dev/null 2>&1; }
   tsm_fw_residual_present() { return 0; }
   tsm_confirm_yes() { return 0; }
   tsm_unlock 2>&1
@@ -1863,7 +1863,7 @@ future=$(( $(date +%s) + 600 ))
 tsm_guard_write_state iptables "$future" "$ninth_timer_pid" pending "test"
 rc=0
 out_text=$(
-  tsm_have() { case $1 in nft) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+  tsm_have() { [[ $1 != nft ]] && command -v "$1" >/dev/null 2>&1; }
   tsm_fw_residual_present() { return 0; }
   tsm_confirm_yes() { return 0; }
   tsm_unlock 2>&1
@@ -1964,7 +1964,7 @@ rc=0
   tsm_fw_residual_present() { [[ $1 == nftables ]] && return 0; return 1; }
   tsm_confirm_yes() {
     printf '%s\n' "$1" >>"$TSM_STATE/prompts.log"
-    case $1 in *整表删除*) return 1 ;; *) return 0 ;; esac
+    [[ $1 != *整表删除* ]]
   }
   tsm_unlock
 ) >/dev/null 2>&1 || rc=$?
@@ -2105,7 +2105,7 @@ check "第九轮低危 lock 立即回滚卸 boot unit" 0 \
   "$([[ -e $TSM_STATE/systemd/tsm-guard-rollback.service ]] && echo 1 || echo 0)"
 rc=0
 (
-  tsm_have() { case $1 in nft) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
+  tsm_have() { [[ $1 != nft ]] && command -v "$1" >/dev/null 2>&1; }
   _tsm_other_backend_never_used iptables
 ) || rc=$?
 check "第九轮低危 卸 unit 不挡 never-used 证明" 0 "$rc"
@@ -2528,12 +2528,7 @@ rc=0
 out_text=$(
   unset TSM_GUARD_TIMER_CMD INVOCATION_ID
   tsm_systemd_available() { return 1; }
-  tsm_have() {
-    case $1 in
-      nohup) return 1 ;;
-      *) command -v "$1" >/dev/null 2>&1 ;;
-    esac
-  }
+  tsm_have() { [[ $1 != nohup ]] && command -v "$1" >/dev/null 2>&1; }
   tsm_guard_start_timer iptables 30 2>"$TSM_STATE/r12.err"
 ) || rc=$?
 check "第十二轮5 nohup 缺失失败" 1 "$rc"

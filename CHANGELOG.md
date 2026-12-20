@@ -4,7 +4,7 @@
 
 ### CI 测试兼容性
 
-- 缺少 Python 的测试夹具避开 Bash 5.1 对命令替换内函数 `case` 的解析问题；CI 在两个 Ubuntu LTS runner 上先逐文件执行 `bash -n`，尽早发现版本相关语法错误。
+- 缺少依赖的测试夹具统一使用条件谓词，避开 Bash 5.1 对命令替换内函数 `case` 的解析问题（含 Python、iptables/ip6tables 与 nft）；CI 在两个 Ubuntu LTS runner 上先逐文件执行 `bash -n`，汇总全部语法失败，尽早发现版本相关错误。
 - 重载 `guard.sh` 后统一恢复 sshd 进程 epoch/starttime 测试夹具，避免虚构连接 PID 被真实 `/proc` 数据判为旧进程；新增两项恢复断言，不改变生产 confirm 的新连接证明要求。
 - 贡献指南同步当前 43 文件、约 1.4 万条断言与 90 分钟 CI 预算；第 37 轮回归改查环境披露与实际超时配置，不再要求过期的耗时注释。保留逐文件断言下限。
 
