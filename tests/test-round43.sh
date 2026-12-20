@@ -78,9 +78,10 @@ check "菜单43 无效19rc64" 64 "$rc"
 has "菜单43 无效提示范围" "$out" "01-18"
 
 # README 预览与新结构同步
-preview=$(awk '/## 主菜单预览/{f=1} f{print} f&&/退出/{exit}' README.md)
-has "菜单43 README预览08" "$preview" "[08] 一键完整配置"
-has "菜单43 README预览18" "$preview" "[18] 卸载"
+preview=$(cat docs/menu-preview.svg)
+has "菜单43 README引用生成预览" "$(cat README.md)" "docs/menu-preview.svg"
+has "菜单43 README预览08" "$preview" "一键完整配置"
+has "菜单43 README预览18" "$preview" "卸载（先"
 has "菜单43 READMEen新分区" "$(cat README.en.md)" "02 · Full setup wizard"
 
 # CHANGELOG 披露旧编号落点

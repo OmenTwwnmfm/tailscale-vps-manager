@@ -2,10 +2,17 @@
 
 ## 未发布
 
+### README 菜单预览与主页公钥
+
+- 中英文 README 增加深色终端式主菜单 SVG 预览，由真实 `tsm_menu_render()`、`VERSION` 和运行时版本标签生成；明确标注示例状态，不读取服务器配置、不执行锁网。
+- 新增 Python 标准库生成器、`--check` 新鲜度校验与九项回归测试，登记进 `tests/check.sh`；同步原有 README 预览断言，新增测试文件缺失也会触发已登记文件检查。
+- 维护者 GitHub 个人主页公布 TVM 专用公钥与指纹，中英文 README、维护者签名说明提供核对链接；不改变签名自更新禁用状态。
+- `tailscale-vps-manager-v0.2.0-report.md` 移出 Git 跟踪并精确忽略，保留本地文件；不改写已有提交历史。忽略本地临时工作目录 `.testtmp/`。
+
 ### TVM 维护者签名公钥
 
 - 登记 TVM 专用 Ed25519 公钥 `docs/maintainer-signing.pub` 与 Git 验签文件 `docs/maintainer-allowed-signers`，SHA256 指纹见 `docs/维护者签名.md`；私钥仅保存在维护者本机，不进入仓库或发布附件。
-- 同步中英文 README、安全说明与维护者签名文档。公钥登记不代表 GitHub Signing Key 注册、双渠道公布或离线备份已完成；切换点仍为空、签名自更新仍未启用。
+- 同步中英文 README、安全说明与维护者签名文档，仓库与维护者主页均已公布公钥和指纹。公钥公布不代表 GitHub Signing Key 注册或离线备份已完成；切换点仍为空、签名自更新仍未启用。
 
 ### 白名单文法改造（取代逐形态枚举修复）
 

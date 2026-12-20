@@ -22,7 +22,21 @@ From a fresh Ubuntu/Debian VPS to zero public inbound ports: (0) verify the prov
 
 ## Main menu
 
+![TVM v0.2.0 main menu preview (demo state, generated from the real menu)](docs/menu-preview.svg)
+
+The image shows **demo state**, not a real-server screenshot. It is generated from the real menu renderer, `VERSION` and the runtime version label, without reading server configuration or changing firewall rules. After menu/version changes, run `python3 tools/generate-menu-preview.py`; `python3 -B tools/generate-menu-preview.py --check` and the tests detect stale previews.
+
 Same language as the sibling vbm/vhm projects: boxed sections, a persistent status line, the next step marked, read-only actions separated from changes, two-digit numbering (one- and two-digit input equivalent). Sections: `01 · View (read-only)` [01]–[07], `02 · Full setup wizard` [08] one-click full setup / [09] Tailscale install, login & configure / [10] bind SSH to the tailnet / [11] bind 1Panel to the tailnet / [12] Cloudflare Tunnel install & configure / [13] public-app ingress, `03 · Lock-down flow (changes firewall)` [14] lock / [15] confirm / [16] unlock, `04 · Maintenance` [17] repair / [18] uninstall, [00] exit. Single items enter their step independently; [08] runs the whole chain. The status line follows the guard state (pending shows the rollback countdown and points to [15]; confirmed shows the backend; a corrupt state says so instead of guessing). Subcommands (`status`/`audit`/`lock`/`confirm`/`unlock`/`repair`/`uninstall`, …) are unchanged.
+
+## Maintainer signing public key
+
+TVM uses a dedicated Ed25519 SSH signing key, separate from VBM and VHM. Public key: [maintainer-signing.pub](docs/maintainer-signing.pub). Fingerprint:
+
+```text
+SHA256:SsXM5w5ceggTS2jIItprVFrhQS1RmnO5L0xzSlDmoc8
+```
+
+Before installing the trusted key, compare the fingerprint character-for-character with the [maintainer profile's TVM key](https://github.com/OmenTwwnmfm#tvm-maintainer-signing-key). See the [signing guide](docs/维护者签名.md) for verification and readiness status. Publishing the public key does not mean it is registered as a GitHub Signing Key, a release is published, or signed self-updates are enabled. Upgrades remain manual.
 
 ## Setup wizard (round 40)
 

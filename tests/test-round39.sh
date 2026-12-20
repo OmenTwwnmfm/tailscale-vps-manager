@@ -27,9 +27,11 @@ out=$(menu 00)
 has "低危39 版本行完整" "$out" \
   "experimental（预发布，未真机验证） · 零公网入站"
 hasnt "低危39 版本行无截断尾" "$out" "管理面只走 ta"
-preview=$(awk '/## 主菜单预览/{f=1} f{print} f&&/退出/{exit}' README.md)
+preview=$(cat docs/menu-preview.svg)
+has "低危39 README引用生成预览" "$(cat README.md)" "docs/menu-preview.svg"
 has "低危39 README预览版本行" "$preview" \
-  "experimental（预发布，未真机验证） · 零公网入站"
+  "v$(cat VERSION) experimental"
+has "低危39 README预览预发布标签" "$preview" "（预发布，未真机验证）"
 
 # 1+3. pending 长窗口：时:分:秒且状态行尾部完整
 printf 'status=pending\nbackend=iptables\ndeadline_epoch=%s\n' \
