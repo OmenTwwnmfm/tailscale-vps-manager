@@ -915,6 +915,50 @@ r27_commit none unsigned-tip
 r27_gate_run 0000000000000000000000000000000000000000
 check "门禁首推未签名HEAD拒绝" 1 "$r27_rc"
 
+r27_git -c gpg.format=ssh -c "user.signingkey=$r27_gate/new" \
+  tag -s v0.3.0 -m release-fixture
+r27_tag_object=$(r27_git rev-parse refs/tags/v0.3.0)
+r27_git -c tag.gpgsign=false tag v0.3.1
+r27_git -c gpg.format=ssh -c "user.signingkey=$r27_gate/new" \
+  tag -s v0.3.2 "$r27_intro" -m wrong-commit
+r27_git -c tag.gpgsign=false tag -a v0.3.3 -m unsigned-tag
+git init -q --bare -b main "$r27_gate/release.git"
+r27_git remote add release-fixture "$r27_gate/release.git"
+r27_git push -q release-fixture HEAD:refs/heads/main \
+  refs/tags/v0.3.0 refs/tags/v0.3.1 refs/tags/v0.3.2 refs/tags/v0.3.3
+git clone -q "$r27_gate/release.git" "$r27_gate/release-clone"
+r27_fetch_release() {
+  r27_out=$(cd "$r27_gate/release-clone" && GH_TOKEN='' GITHUB_REF_NAME=$1 \
+    bash "$r27_root/.github/scripts/release-fetch-tag.sh" 2>&1) \
+    && r27_rc=0 || r27_rc=$?
+}
+r27_fetch_release v0.3.0
+check "发布完整签名tag抓取通过" 0 "$r27_rc"
+git -C "$r27_gate/release-clone" update-ref refs/tags/v0.3.0 HEAD
+r27_fetch_release v0.3.0
+check "发布commit引用恢复通过" 0 "$r27_rc"
+check "发布恢复原始tag对象" "$r27_tag_object" \
+  "$(git -C "$r27_gate/release-clone" rev-parse refs/tags/v0.3.0)"
+rc=0; git -C "$r27_gate/release-clone" -c gpg.format=ssh \
+  -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers \
+  verify-tag v0.3.0 >/dev/null 2>&1 || rc=$?
+check "发布恢复后真实验签通过" 0 "$rc"
+for r27_tag in v0.3.1 v0.3.2 v0.3.4 v0.03.0 ''; do
+  r27_fetch_release "$r27_tag"
+  check "发布拒绝轻量或异提交或缺失或非法tag[$r27_tag]" \
+    1 "$((r27_rc != 0))"
+done
+r27_fetch_release v0.3.3
+rc=0; git -C "$r27_gate/release-clone" -c gpg.format=ssh \
+  -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers \
+  verify-tag v0.3.3 >/dev/null 2>&1 || rc=$?
+check "发布未签名tag仍被原验签门拒绝" 1 "$((r27_rc == 0 && rc != 0))"
+git -C "$r27_gate/release-clone" remote set-url origin "$r27_gate/missing.git"
+r27_fetch_release v0.3.0
+check "发布拉取失败不采信缓存tag" 1 "$((r27_rc != 0))"
+check_contains "发布workflow执行完整tag拉取" \
+  'bash .github/scripts/release-fetch-tag.sh' "$r27_rel_yml"
+
 
 # --- 低危（第二段）：dry-run 过期 pending 报告口径 ---
 # 过期 pending：readonly 门返回 2 专指此类，正式 lock

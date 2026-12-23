@@ -243,7 +243,7 @@ ld_pids=$(printf '%s\n' "$tout" |
   grep -aoE '^[[:space:]]*[0-9]+:' | tr -d ' :' |
   sort -u | wc -l)
 check "低危 LD_DEBUG仅env本体调试" 1 "$ld_pids"
-has "低危 LD_DEBUG版本输出正常" "$tout" "0.2.0"
+has "低危 LD_DEBUG版本输出正常" "$tout" "tailscale-vps-manager $(cat VERSION)"
 reset_base
 
 # --- 低危：OriginRequest 大小写 ---

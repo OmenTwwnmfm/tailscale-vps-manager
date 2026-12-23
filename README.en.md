@@ -2,11 +2,11 @@
 
 Zero-public-port manager for a VPS: the management plane (SSH + 1Panel dashboard) is reachable only over Tailscale and invisible to the internet; public apps go through Cloudflare Tunnel, also without opening any inbound port.
 
-> Status: **v0.2.0 experimental (first public release, pre-release; automated tests have run on two hosts, but live deployment acceptance is incomplete)**. Release status and assets: [v0.2.0 Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.2.0); `main` is a development branch, not an accepted release. This is an English summary — **the Chinese [README.md](README.md) is authoritative**; if the two disagree, follow the Chinese text. Security reports: [SECURITY.md](SECURITY.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
+> Status: **v0.3.0 experimental (first public release, pre-release; automated tests have run on two hosts, but live deployment acceptance is incomplete)**. Release status and assets: [v0.3.0 Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.0); `main` is a development branch, not an accepted release. This is an English summary — **the Chinese [README.md](README.md) is authoritative**; if the two disagree, follow the Chinese text. Security reports: [SECURITY.md](SECURITY.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Main menu
 
-![TVM v0.2.0 main menu preview (demo state, generated from the real menu)](docs/menu-preview.svg)
+![TVM v0.3.0 main menu preview (demo state, generated from the real menu)](docs/menu-preview.svg)
 
 The image shows **demo state**, not a real-server screenshot. It is generated from the real menu renderer, `VERSION` and the runtime version label, without reading server configuration or changing firewall rules. After menu/version changes, run `python3 tools/generate-menu-preview.py`; `python3 -B tools/generate-menu-preview.py --check` and the tests detect stale previews.
 
@@ -70,7 +70,7 @@ Manual conversion: fix line by line using the rejection hints — expand flow en
 
 Prerequisites: the VPS provider's rescue console/VNC verified to work (Tailscale install/login can be done by the setup wizard; before locking, key expiry must be disabled and SSH reachable over the tailnet), and `sudo` (or a root shell without the `sudo` prefixes). The repo must live in a root-owned path not writable by others (the installer refuses to run as root from a user-writable directory).
 
-> Install the fixed signed tag `v0.2.0` below; check the [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.2.0) for publication status. Cloning `main` is development trial use. A signed release establishes provenance, not successful live deployment acceptance; do not use it for production locking without validation. If the release or tag is unavailable, wait rather than bypass verification.
+> Install the fixed signed tag `v0.3.0` below; check the [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.0) for publication status. Cloning `main` is development trial use. A signed release establishes provenance, not successful live deployment acceptance; do not use it for production locking without validation. If the release or tag is unavailable, wait rather than bypass verification.
 
 ```bash
 # Dependencies (Ubuntu/Debian package names; both iptables and
@@ -84,7 +84,7 @@ sudo env UCF_FORCE_CONFFOLD=1 \
 # systemd and openssh-server are journey prerequisites (install first if absent);
 # cloudflared and rclone+apache2-utils are optional per-feature
 
-sudo git clone --branch v0.2.0 https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager
+sudo git clone --branch v0.3.0 https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager
 sudo chown -R root:root /opt/tailscale-vps-manager
 sudo find /opt/tailscale-vps-manager -type d -exec chmod 755 {} +
 cd /opt/tailscale-vps-manager
@@ -92,7 +92,7 @@ cd /opt/tailscale-vps-manager
 # against the fingerprint published on the maintainer's GitHub
 # profile (https://github.com/OmenTwwnmfm), character for character.
 ssh-keygen -lf docs/maintainer-signing.pub
-sudo git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-tag v0.2.0
+sudo git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-tag v0.3.0
 
 # Optional config (defaults apply if skipped)
 sudo install -d -m 700 /etc/tailscale-vps-manager
@@ -110,7 +110,7 @@ Dependencies: bash, iptables **and** nftables tools (both backends must be check
 `sha256sum -c SHA256SUMS` only proves the download is not corrupted — `SHA256SUMS` ships in the same channel as the assets, so whoever can replace an asset can replace the checksum too. Authenticity comes from the signed tag plus a two-channel fingerprint check. Set `TAG` to the actual release tag and run all of this before executing anything as root:
 
 ```bash
-TAG=v0.2.0
+TAG=v0.3.0
 mkdir -p ~/tvm-download && cd ~/tvm-download
 curl -fLO "https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/download/$TAG/tailscale-vps-manager-$TAG.tar.gz"
 curl -fLO "https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/download/$TAG/SHA256SUMS"

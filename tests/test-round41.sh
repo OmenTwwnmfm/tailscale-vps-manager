@@ -39,11 +39,14 @@ has() { case $2 in *"$3"*) check "$1" 1 1 ;; *) check "$1" 1 0 ;; esac; }
 hasnt() { case $2 in *"$3"*) check "$1" 1 0 ;; *) check "$1" 1 1 ;; esac; }
 
 # 版本 0.2.0 单一来源
-check "白名单41 VERSION" "0.2.0" "$(cat VERSION)"
+release_version=$(cat VERSION)
+version_rc=0
+[[ $release_version =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]] || version_rc=1
+check "白名单41 VERSION格式" 0 "$version_rc"
 tout=$(bash scripts/tvm-manager.sh version 2>&1)
-has "白名单41 version输出" "$tout" "tailscale-vps-manager 0.2.0"
-has "白名单41 README版本" "$(cat README.md)" "v0.2.0 experimental"
-has "白名单41 CHANGELOG版本" "$(cat CHANGELOG.md)" "## v0.2.0"
+has "白名单41 version输出" "$tout" "tailscale-vps-manager $release_version"
+has "白名单41 README版本" "$(cat README.md)" "v$release_version experimental"
+has "白名单41 CHANGELOG版本" "$(cat CHANGELOG.md)" "## v$release_version"
 
 # shellcheck disable=SC1091
 source scripts/tvm-common.sh

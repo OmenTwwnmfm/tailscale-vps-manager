@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/platform-Ubuntu%20%7C%20Debian-blue)
 ![Management](https://img.shields.io/badge/management-Tailscale-1677ff)
 ![Public apps](https://img.shields.io/badge/public%20apps-Cloudflare%20Tunnel-f38020)
-![Version](https://img.shields.io/badge/version-0.2.0-blue)
+![Version](https://img.shields.io/badge/version-0.3.0-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/OmenTwwnmfm/tailscale-vps-manager/actions/workflows/ci.yml/badge.svg)
 
@@ -23,7 +23,7 @@
 
 `tailscale-vps-manager`（`tvm`）管网络层：管理面（SSH + 1Panel 仪表盘）只走 Tailscale 私人网络（tailnet），对互联网不可见；公开应用走 Cloudflare Tunnel（隧道），同样不开任何入站端口。兄弟项目 vaultwarden-hardening-manager（vhm）管主机层加固，vaultwarden-backup-manager（vbm）管备份；本项目与 vhm 只读联动校验、不改 vhm 配置。
 
-> 状态：**v0.2.0 experimental（首个公开版本，预发布；已做双机自动化测试，真实业务接管验收未完成）**。经多轮深度代码审计修复，轮次与明细见 CHANGELOG。锁网/回滚逻辑已用假执行器、固定样本与双机隔离集成测试验证，但真实 Tailscale 登录确认、systemd timer 实际触发、重启重应用与真实 cloudflared **尚未真机验证**（见「支持矩阵与验证口径」）；首次锁网务必在有救援控制台的机器上、按迁移顺序逐步操作。发布状态与附件见 [v0.2.0 Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.2.0)，不要把 `main` 当作已验收发布版。
+> 状态：**v0.3.0 experimental（首个公开版本，预发布；已做双机自动化测试，真实业务接管验收未完成）**。经多轮深度代码审计修复，轮次与明细见 CHANGELOG。锁网/回滚逻辑已用假执行器、固定样本与双机隔离集成测试验证，但真实 Tailscale 登录确认、systemd timer 实际触发、重启重应用与真实 cloudflared **尚未真机验证**（见「支持矩阵与验证口径」）；首次锁网务必在有救援控制台的机器上、按迁移顺序逐步操作。发布状态与附件见 [v0.3.0 Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.0)，不要把 `main` 当作已验收发布版。
 >
 > English summary: [README.en.md](README.en.md)（以中文 README 为准）。安全报告见 [SECURITY.md](SECURITY.md)，贡献见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
@@ -31,9 +31,9 @@
 
 与同系列 vbm/vhm 同一语言：框线分区、状态行常驻顶部、只读与变更分离、两位数编号（一位/两位数等价）。交互终端中进入主菜单、打开功能和返回菜单都会清屏重绘，不再沿着旧输出堆叠菜单；操作结果停留供查看，按回车返回主菜单，输入 `0` 退出。管道输入或重定向输出时不清屏、不额外暂停，保留脚本化行为。
 
-![TVM v0.2.0 主菜单预览（示例状态，从真实菜单代码生成）](docs/menu-preview.svg)
+![TVM v0.3.0 主菜单预览（示例状态，从真实菜单代码生成）](docs/menu-preview.svg)
 
-图中为 v0.2.0 experimental 的**示例状态**，不是服务器实测截图。预览由真实菜单渲染代码、`VERSION` 与运行时版本标签自动生成，不读取服务器配置、不执行锁网操作。菜单或版本变更后运行 `python3 tools/generate-menu-preview.py` 更新图片；`python3 -B tools/generate-menu-preview.py --check` 与测试会检查图片是否过期。
+图中为 v0.3.0 experimental 的**示例状态**，不是服务器实测截图。预览由真实菜单渲染代码、`VERSION` 与运行时版本标签自动生成，不读取服务器配置、不执行锁网操作。菜单或版本变更后运行 `python3 tools/generate-menu-preview.py` 更新图片；`python3 -B tools/generate-menu-preview.py --check` 与测试会检查图片是否过期。
 
 主菜单不再标记“下一步”：未锁网不等于必须重新执行一键配置。状态行仍随 guard 状态变化：pending 时显示回滚倒计时并提示选 [15] 确认；confirmed 时显示后端；状态损坏明说无法判定，不猜未锁。子命令（`status`/`audit`/`lock`/`confirm`/`unlock`/`repair`/`uninstall` 等）与菜单等价，脚本化调用不受编号影响。
 
@@ -59,10 +59,10 @@ sudo env UCF_FORCE_CONFFOLD=1 \
   apt-get -o Dpkg::Options::="--force-confold" install -y \
   git iptables nftables iproute2 util-linux coreutils python3 \
   ca-certificates curl openssh-client diffutils tar gzip findutils grep sed mawk sudo &&
-sudo git clone --branch v0.2.0 https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager &&
+sudo git clone --branch v0.3.0 https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager &&
 sudo chown -R root:root /opt/tailscale-vps-manager &&
 cd /opt/tailscale-vps-manager &&
-sudo git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-tag v0.2.0 &&
+sudo git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-tag v0.3.0 &&
 sudo bash ./run.sh
 ```
 
@@ -185,7 +185,7 @@ tvm 自动改/审计 cloudflared 配置（`tunnel ingress-add`/`ingress-remove`/
 
 前置：救援控制台/VNC 已验证能进（Tailscale 未装/未登录可用配置向导完成，见「配置向导」；锁网前仍须节点已关密钥过期、能经 tailnet SSH 登录）；有 `sudo`（或以 root shell 执行并去掉命令中的 `sudo` 前缀）。仓库必须放在 root 所有、他人不可写的路径下（安装器会拒绝从普通用户可写目录以 root 运行，防脚本被替换提权）。
 
-> 以下固定安装 `v0.2.0` 签名版本，发布状态以 [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.2.0) 为准。克隆 `main` 属开发试用；签名发布不等于完成真实业务验收，勿直接上生产锁网。
+> 以下固定安装 `v0.3.0` 签名版本，发布状态以 [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.0) 为准。克隆 `main` 属开发试用；签名发布不等于完成真实业务验收，勿直接上生产锁网。
 
 ```bash
 # 0. 安装依赖（Ubuntu/Debian 口径；其他发行版包名自理）
@@ -200,7 +200,7 @@ sudo env UCF_FORCE_CONFFOLD=1 \
 
 # 1. 克隆发布 tag 到 /opt 并收紧属主与权限
 #    （/opt/tailscale-vps-manager 已存在时先确认是旧安装，走「升级」节，不要覆盖克隆）
-sudo git clone --branch v0.2.0 https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager
+sudo git clone --branch v0.3.0 https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager
 sudo chown -R root:root /opt/tailscale-vps-manager
 sudo find /opt/tailscale-vps-manager -type d -exec chmod 755 {} +
 cd /opt/tailscale-vps-manager
@@ -210,7 +210,7 @@ cd /opt/tailscale-vps-manager
 # 再验 tag 签名；任一不一致立即停，不要继续安装。
 ssh-keygen -lf docs/maintainer-signing.pub
 # 输出形如：256 SHA256:<指纹> <注释> (ED25519)
-sudo git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-tag v0.2.0
+sudo git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-tag v0.3.0
 # 成功输出形如：Good "git" signature for <维护者标识> with ED25519 key SHA256:<同一指纹>
 
 # 2. 配置（可选；不复制则用默认值）
@@ -284,10 +284,10 @@ sudo tvm audit        # 复核零公网暴露，再从外部端口扫描验一�
 
 ### 下载附件时如何校验并安装（照做）
 
-从 GitHub Release 下载附件安装时，按下面顺序走完再以 root 运行任何脚本。把 `TAG` 换成实际发布 tag（如 `v0.2.0`）：
+从 GitHub Release 下载附件安装时，按下面顺序走完再以 root 运行任何脚本。把 `TAG` 换成实际发布 tag（如 `v0.3.0`）：
 
 ```bash
-TAG=v0.2.0
+TAG=v0.3.0
 mkdir -p ~/tvm-download && cd ~/tvm-download
 
 # 1. 下载附件与校验和（zip 与 tarball 二选一，下例用 tarball）

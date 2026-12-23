@@ -1,8 +1,18 @@
 # Changelog
 
+## v0.3.0 — experimental
+
+首个公开签名预发布版本。发布状态以 [GitHub Releases](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.0) 为准；保留 experimental/预发布标识，不代表已完成真实业务接管验收。
+
+- 修复 tag 发布时检出步骤将 runner 本地 annotated tag 引用覆盖为 commit、导致 `verify-tag` 拒绝的问题：验签前显式重新抓取远端完整 tag 引用，必须为 annotated tag，且剥离后的提交必须等于已检出 HEAD。抓取失败、轻量 tag、提交不一致均停止，原 tag 验签、逐提交验签、main 祖先检查与附件回下载校验全部保留。此操作只恢复 runner 本地引用，不改写远端标签。
+- 复用现有真实 Git/临时 SSH 密钥夹具，覆盖完整标签恢复、实际验签、轻量标签、错提交、缺失或非法版本、无签名标签及离线缓存拒绝；不使用维护者私钥生成测试样本。
+- 同步中英文安装命令、主页版本、支持表和真实代码生成的菜单预览；版本回归改为读取 `VERSION`，不再固定上一版本字符串。
+- 包含 v0.2.0 候选的菜单分页、安装保留本地 SSH 配置、测试并行与卸载测试隔离修复。v0.2.0 签名标签保留，因发布流程失败未创建对应公开 Release，不移动旧标签重发。
+- 验证要求：本版候选须重新通过 Ubuntu 22.04/24.04 完整 CI 和 tag 发布门禁，旧提交的通过记录不替代本版结果。真实 Tailscale 登录与新 SSH 确认、ssh.socket 改绑、systemd timer 触发、重启恢复、Docker 重启规则、真实 cloudflared 与外部扫描仍未验收；签名自更新保持未启用。
+
 ## v0.2.0 — experimental
 
-首个公开签名版本，0.1.0 未打 tag 即并入 0.2.0。发布状态以 [GitHub Releases](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.2.0) 为准；保留 experimental/预发布标识，不代表已完成真实业务接管验收。
+签名发布候选记录，0.1.0 未打 tag 即并入 0.2.0。签名标签已推送，但 runner 本地 tag 引用被检出步骤覆盖，发布流程在验签阶段停止，未创建对应公开 Release。标签保留不动，修复后改发 v0.3.0；以下为该候选累积的变更与验证边界。
 
 - 发布门禁：候选提交须通过 Ubuntu 22.04/24.04 全量 CI；签名 tag 触发的发布流程还会再次执行完整测试，并回下载核对附件集合、SHA256SUMS 和逐字节一致性。
 - 最新卸载隔离专项：双机分别以普通用户和 root 运行，第 25、26 轮各 49、86 条通过，均为零失败、零跳过、退出码 0，未回落调用宿主 systemctl；这不等于双机 42 项全量验收。

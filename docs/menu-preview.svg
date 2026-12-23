@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="848" height="1171" viewBox="0 0 848 1171">
-<title>TVM v0.2.0 主菜单示例</title>
+<title>TVM v0.3.0 主菜单示例</title>
 <desc>由真实 tsm_menu_render() 与版本标签自动生成。所有状态均为示例，不代表服务器实测结果。重新生成：python3 tools/generate-menu-preview.py</desc>
-<metadata>menu-source-sha256:6eb8172fb548d45ea71bf3debce43e01e1a201a3749ffd8d2a5d1d1a85f66f09</metadata>
+<metadata>menu-source-sha256:5e5a4f4bc18ea612bb43b93811870ca6333bc725d8459d4f7501f16eb6920f0c</metadata>
 <rect width="100%" height="100%" fill="#0f171f"/>
 <g font-family="Consolas, Liberation Mono, Noto Sans Mono CJK SC, Microsoft YaHei, monospace" font-size="20">
 <path d="M 33 43 H 814" stroke="#587384"/>
 <text x="303" y="81" fill="#f2f7fa" textLength="231" lengthAdjust="spacingAndGlyphs">Tailscale VPS Manager</text>
-<text x="127" y="112" fill="#cdd9e0" textLength="209" lengthAdjust="spacingAndGlyphs">v0.2.0 experimental</text>
+<text x="127" y="112" fill="#cdd9e0" textLength="209" lengthAdjust="spacingAndGlyphs">v0.3.0 experimental</text>
 <text x="336" y="112" fill="#cdd9e0" textLength="242" lengthAdjust="spacingAndGlyphs">（预发布，未真机验证）</text>
 <text x="589" y="112" fill="#cdd9e0" textLength="11" lengthAdjust="spacingAndGlyphs">·</text>
 <text x="611" y="112" fill="#cdd9e0" textLength="110" lengthAdjust="spacingAndGlyphs">零公网入站</text>
