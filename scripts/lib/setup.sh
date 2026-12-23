@@ -469,7 +469,7 @@ tsm_ts_up() { # [reauth]
         shown=1
       fi
     fi
-    if tsm_ts_verify_online >/dev/null 2>&1; then
+    if (tsm_ts_verify_online >/dev/null 2>&1); then
       wait "$pid" 2>/dev/null || true
       if ((shown == 0)); then
         url=$(grep -aoE 'https://login\.tailscale\.com/[A-Za-z0-9/._-]+' \
@@ -1066,12 +1066,11 @@ tsm_setup_panel_evidence() {
   local paths p
   if tsm_test_mode && [[ -n ${TSM_SETUP_PANEL_PATHS:-} ]]; then
     paths=$TSM_SETUP_PANEL_PATHS
-  else
-    paths=/opt/1panel:/usr/local/bin/1panel:/usr/local/bin/1pctl:/etc/systemd/system/1panel.service:/lib/systemd/system/1panel.service
-  fi
-  if tsm_have 1pctl; then
+  elif tsm_have 1pctl; then
     printf '1pctl 命令'
     return 0
+  else
+    paths=/opt/1panel:/usr/local/bin/1panel:/usr/local/bin/1pctl:/etc/systemd/system/1panel.service:/lib/systemd/system/1panel.service
   fi
   local -a list=()
   IFS=: read -ra list <<<"$paths"
@@ -1620,9 +1619,11 @@ _panel_flow_check() { # flow 内部串 上下文
 # （mawk/gawk 同结果），NUL 字节同在流内
 # 由既有 C0 预检承接。返回 0=坏字节。
 _panel_utf8_bad() { # 文件
+  local -a scan_status=()
   od -An -v -tu1 -- "$1" 2>/dev/null | LC_ALL=C awk '
-    function bad() { found = 1; exit }
+    function bad() { found = 1 }
     {
+      if (found) next
       for (i = 1; i <= NF; i++) {
         b = $i + 0
         if (need > 0) {
@@ -1653,7 +1654,10 @@ _panel_utf8_bad() { # 文件
       }
     }
     END { if (need > 0) found = 1; exit(found ? 0 : 1) }
-  '
+  ' || scan_status=("${PIPESTATUS[@]}")
+  if ((${#scan_status[@]} == 0)); then return 0; fi
+  if ((scan_status[0] == 0 && scan_status[1] == 1)); then return 1; fi
+  return 0
 }
 _tsm_setup_panel_config_scan() { # ports|reason
   local mode=$1 files f line ports="" content indent key rest

@@ -270,12 +270,13 @@ tsm_guard_write_state iptables 0 0 confirmed ""
 # --- 中危 3：timer NEXT 与 deadline 比对 + 重武装停旧 ---
 mkdir -p "$TSM_STATE/bin"
 r27_deadline=$(( $(date +%s) + 600 ))
-r27_next() { date -d "@$1" '+%a %Y-%m-%d %H:%M:%S %Z'; }
+r27_next() { date -u -d "@$1" '+%a %Y-%m-%d %H:%M:%S UTC'; }
 r27_timer_case() { # NEXT文本 unit名 -> rc
   cat >"$TSM_STATE/bin/systemctl" <<EOF2
 #!/usr/bin/env bash
 case " \$* " in
   *" list-timers "*)
+    [[ \${TZ:-} == UTC ]] || exit 1
     printf '%s 9min left - - %s %s\n' "$1" "$2" \
       "${2%.timer}.service"
     ;;

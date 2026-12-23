@@ -3,7 +3,10 @@
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 export TSM_TEST_MODE=1
-TSM_STATE=$(mktemp -d)
+test_root=$(mktemp -d)
+trap 'rm -rf -- "$test_root"' EXIT
+TSM_STATE=$test_root/state
+mkdir -m 700 "$TSM_STATE"
 export TSM_STATE
 export TSM_CONF=$TSM_STATE/none.conf
 export TSM_GUARD_STATE=$TSM_STATE/guard.state
@@ -174,7 +177,10 @@ check "低危 系统关键路径判定" 0 "$rc"
 if printf '0\n' | bash scripts/tvm-manager.sh >/dev/null; then echo "ok - 菜单退出"; else echo "FAIL - 菜单退出"; fail=1; fi
 
 # --- 第六轮低危：help/version 多余参数、菜单动作退出码、配置为目录 ---
-rc=0; bash scripts/tvm-manager.sh help extra >/dev/null 2>&1 || rc=$?
+rc=0; help_error=$(bash scripts/tvm-manager.sh help extra 2>&1) || rc=$?
+if [[ $help_error != *"[错误] help 不接受参数"* ]]; then
+  echo "FAIL - help 错误提示: $help_error"; fail=1
+fi
 check "低危 help 多余参数报错" 64 "$rc"
 rc=0; bash scripts/tvm-manager.sh version extra >/dev/null 2>&1 || rc=$?
 check "低危 version 多余参数报错" 64 "$rc"
@@ -189,10 +195,9 @@ case $out_confdir in *"不是普通文件"*) check "低危 配置为目录明说
 
 # --- 第十四轮 11：数据目录增长不砖无关命令，plan/check 才扫内容 ---
 # 数据目录须在状态目录之外（状态目录子树词法层即拒绝）
-grown14=$(mktemp -d)/webdav-grown
+grown14=$test_root/webdav-grown
 mkdir -p "$grown14/a/b/c/d/e/f/g"
 : >"$grown14/backup.zip"
-touch "$grown14"/f{1..10001}
 printf 'TSM_WEBDAV_DIR=%s\n' "$grown14" >"$TSM_CONF"
 for sub in status audit tunnel vhm; do
   rc=0; out14=$(bash scripts/tvm-manager.sh "$sub" 2>&1) || rc=$?
@@ -208,7 +213,7 @@ case $out14 in *"内容扫描未通过"*) echo "ok - 第十四轮11 webdav check
 rc=0; out14=$(bash scripts/tvm-manager.sh webdav plan 2>&1) || rc=$?
 check "第十四轮11 webdav plan 内容拒绝 rc" 1 "$rc"
 case $out14 in *"拒绝生成计划"*"内容扫描"*) echo "ok - 第十四轮11 webdav plan 明说内容扫描" ;; *) echo "FAIL - 第十四轮11 webdav plan: $out14"; fail=1 ;; esac
-clean14=$(mktemp -d)/webdav-clean
+clean14=$test_root/webdav-clean
 mkdir -p "$clean14/docs"
 printf 'TSM_WEBDAV_DIR=%s/\n' "$clean14" >"$TSM_CONF"
 rc=0; out14=$(bash scripts/tvm-manager.sh webdav check 2>&1) || rc=$?

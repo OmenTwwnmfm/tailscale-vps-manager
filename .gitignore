@@ -4,3 +4,5 @@ guard.state
 /tailscale-vps-manager-v0.2.0-report.md
 /.testtmp/
 /.playwright-cli/
+/test-results/
+__pycache__/

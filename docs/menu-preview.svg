@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="848" height="1171" viewBox="0 0 848 1171">
 <title>TVM v0.2.0 主菜单示例</title>
 <desc>由真实 tsm_menu_render() 与版本标签自动生成。所有状态均为示例，不代表服务器实测结果。重新生成：python3 tools/generate-menu-preview.py</desc>
-<metadata>menu-source-sha256:3e9d0fb6fd36ec40cc2bee84f1f4fcf32d067f0aa81e00e201b3e8df367d68ac</metadata>
+<metadata>menu-source-sha256:6eb8172fb548d45ea71bf3debce43e01e1a201a3749ffd8d2a5d1d1a85f66f09</metadata>
 <rect width="100%" height="100%" fill="#0f171f"/>
 <g font-family="Consolas, Liberation Mono, Noto Sans Mono CJK SC, Microsoft YaHei, monospace" font-size="20">
 <path d="M 33 43 H 814" stroke="#587384"/>
@@ -42,8 +42,6 @@
 <text x="160" y="577" fill="#cdd9e0" textLength="308" lengthAdjust="spacingAndGlyphs">一键完整配置（绑管理面→锁网→</text>
 <text x="468" y="577" fill="#cdd9e0" textLength="66" lengthAdjust="spacingAndGlyphs">Tunnel</text>
 <text x="534" y="577" fill="#cdd9e0" textLength="77" lengthAdjust="spacingAndGlyphs">→审计）</text>
-<text x="633" y="577" fill="#cdd9e0" textLength="11" lengthAdjust="spacingAndGlyphs">←</text>
-<text x="655" y="577" fill="#cdd9e0" textLength="66" lengthAdjust="spacingAndGlyphs">下一步</text>
 <text x="105" y="608" fill="#cdd9e0" textLength="154" lengthAdjust="spacingAndGlyphs">[09] Tailscale</text>
 <text x="270" y="608" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">安装</text>
 <text x="314" y="608" fill="#cdd9e0" textLength="11" lengthAdjust="spacingAndGlyphs">/</text>

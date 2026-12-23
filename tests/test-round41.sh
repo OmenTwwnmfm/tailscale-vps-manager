@@ -13,6 +13,23 @@ export TSM_GUARD_STATE=$TSM_STATE/guard.state
 export TSM_FW_SNAPSHOT=$TSM_STATE/firewall.snapshot
 export TSM_LOG=$TSM_STATE/manager.log
 export TSM_LOCK=$TSM_STATE/manager.lock
+export TSM_SETUP_PANEL_PATHS=$TSM_STATE/no-panel
+export TSM_SETUP_PANEL_CONF_FILES=$TSM_STATE/no-panel.yaml
+export TSM_SSH_SOCKET_DIRS=$TSM_STATE/no-socket
+export TSM_TEST_UNIT_STATES='ssh.socket=inactive sshd.socket=inactive'
+export TSM_SSHD_CMD=$TSM_STATE/bin/sshd
+mkdir -p "$TSM_STATE/bin" || exit 1
+cat >"$TSM_SSHD_CMD" <<'EOF'
+#!/usr/bin/env bash
+[[ $1 == -T ]] && printf 'port 22\nlistenaddress 100.101.102.103:22\n'
+EOF
+cat >"$TSM_STATE/bin/ss" <<'EOF'
+#!/usr/bin/env bash
+echo 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process'
+echo 'tcp LISTEN 0 128 100.101.102.103:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))'
+EOF
+chmod +x "$TSM_SSHD_CMD" "$TSM_STATE/bin/ss" || exit 1
+export PATH="$TSM_STATE/bin:$PATH"
 fail=0
 check() {
   if [[ $2 == "$3" ]]; then echo "ok - $1"; else

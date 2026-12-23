@@ -6,6 +6,9 @@ cd "$(dirname "$0")/.."
 export TSM_TEST_MODE=1
 TSM_STATE=$(mktemp -d)
 export TSM_STATE
+webdav_root=$(mktemp -d /tmp/tvm-fixtureXXXXXX)
+trap 'rm -rf -- "$TSM_STATE" "$webdav_root"' EXIT
+webdav_fixture_dir() { mktemp -d "$webdav_root/caseXXXXXX"; }
 # shellcheck source=../scripts/tvm-common.sh
 source scripts/tvm-common.sh
 for m in status audit vhm-link tunnel webdav update; do tsm_load_lib "$m"; done
@@ -799,7 +802,7 @@ for bad_dir in /srv/backups /data/backups /srv/backup /srv/my-backup \
   check "第十一轮3 WEBDAV_DIR 备份/变体/祖先拒绝 [$bad_dir]" 1 "$rc"
 done
 # 已存在目录含敏感子目录（祖先含 vaultwarden 子树）拒绝
-wd_base=$(mktemp -d)
+wd_base=$(webdav_fixture_dir)
 mkdir -p "$wd_base/apps/vaultwarden" "$wd_base/apps/webdav"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd_base/apps" ) >/dev/null 2>&1 || rc=$?
 check "第十一轮3 WEBDAV_DIR 含敏感子目录拒绝" 1 "$rc"
@@ -830,42 +833,52 @@ for good_dir in /srv/tsm-webdav /srv/my..dir /data/webdav /srv/webdav2024; do
   check "第十二轮9 WEBDAV_DIR 专用目录不误拒 [$good_dir]" 0 "$rc"
 done
 # 深层子项（深度 3 与 6）敏感拒绝、深度 6 无害放行、深度 7 超限拒绝
-wd12=$(mktemp -d)
+wd12=$(webdav_fixture_dir)
 mkdir -p "$wd12/a/b/vaultwarden"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd12" ) >/dev/null 2>&1 || rc=$?
 check "第十二轮9 WEBDAV_DIR 深度3敏感子项拒绝" 1 "$rc"
-wd12=$(mktemp -d)
+wd12=$(webdav_fixture_dir)
 mkdir -p "$wd12/a/b/c/d/e"
 : >"$wd12/a/b/c/d/e/vaultwarden.db"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd12" ) >/dev/null 2>&1 || rc=$?
 check "第十二轮9 WEBDAV_DIR 深度6敏感文件拒绝" 1 "$rc"
-wd12=$(mktemp -d)
+wd12=$(webdav_fixture_dir)
 mkdir -p "$wd12/a/b/c/d/e/f"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd12" ) >/dev/null 2>&1 || rc=$?
 check "第十二轮9 WEBDAV_DIR 深度6无害子项放行" 0 "$rc"
-wd12=$(mktemp -d)
+wd12=$(webdav_fixture_dir)
 mkdir -p "$wd12/a/b/c/d/e/f/g"
 rc=0; out12=$( ( tsm_webdav_dir_scan_ok "$wd12" ) 2>&1 ) || rc=$?
 check "第十二轮9 WEBDAV_DIR 深度7超限拒绝" 1 "$rc"
 case $out12 in *"扫描上限"*) check "第十二轮9 WEBDAV_DIR 深度超限明说" 1 1 ;; *) check "第十二轮9 WEBDAV_DIR 深度超限明说" 1 0 ;; esac
-# 条目超限 fail-closed
-wd12=$(mktemp -d)
-touch "$wd12"/f{1..10001}
-rc=0; out12=$( ( tsm_webdav_dir_scan_ok "$wd12" ) 2>&1 ) || rc=$?
-check "第十二轮9 WEBDAV_DIR 条目超限拒绝" 1 "$rc"
-case $out12 in *"扫描上限"*) check "第十二轮9 WEBDAV_DIR 条目超限明说" 1 1 ;; *) check "第十二轮9 WEBDAV_DIR 条目超限明说" 1 0 ;; esac
+wd12=$(webdav_fixture_dir)
+scan_after_9999() (
+  _TSM_WEBDAV_SCAN_COUNT=9999
+  _TSM_WEBDAV_SCAN_VISITED=''
+  _TSM_WEBDAV_SCAN_TIMEOUT_EFF=30
+  _TSM_WEBDAV_SCAN_MAX_BYTES_EFF=1048576
+  _TSM_WEBDAV_SCAN_DEADLINE=$((SECONDS + 30))
+  _tsm_webdav_scan_tree "$wd12" 0
+)
+: >"$wd12/first"
+rc=0; scan_after_9999 || rc=$?
+check "WEBDAV_DIR 累计 10000 条放行" 0 "$rc"
+: >"$wd12/second"
+rc=0; out12=$(scan_after_9999 2>&1) || rc=$?
+check "WEBDAV_DIR 累计 10001 条拒绝" 3 "$rc"
+case $out12 in *"超过扫描上限 10000 条"*) check "WEBDAV_DIR 条目超限明说" 1 1 ;; *) check "WEBDAV_DIR 条目超限明说" 1 0 ;; esac
 # 子项符号链接：目标敏感（绝对/相对）拒绝，无害目标放行，链接环拒绝
-wd12=$(mktemp -d)
+wd12=$(webdav_fixture_dir)
 mkdir -p "$wd12/sub"
 ln -s /home/user/.ssh "$wd12/sub/link"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd12" ) >/dev/null 2>&1 || rc=$?
 check "第十二轮9 WEBDAV_DIR 子项符号链接指向 .ssh 拒绝" 1 "$rc"
-wd12=$(mktemp -d)
+wd12=$(webdav_fixture_dir)
 mkdir -p "$wd12/sub"
 ln -s ../../vaultwarden "$wd12/sub/link"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd12" ) >/dev/null 2>&1 || rc=$?
 check "第十二轮9 WEBDAV_DIR 子项相对符号链接指向敏感拒绝" 1 "$rc"
-wd12=$(mktemp -d)
+wd12=$(webdav_fixture_dir)
 mkdir -p "$wd12/sub"
 ln -s sub "$wd12/link"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd12" ) >/dev/null 2>&1 || rc=$?
@@ -876,7 +889,7 @@ rc=0; ( tsm_webdav_dir_scan_ok "$wd12" ) >/dev/null 2>&1 || rc=$?
 check "第十二轮9 WEBDAV_DIR 子项符号链接环拒绝" 1 "$rc"
 # 不可读子目录 / find 出错 fail-closed（root 下 chmod 000 仍可读，
 # 用 find 打桩真断言错误路径，非 root 再加 chmod 实测）
-wd12=$(mktemp -d)
+wd12=$(webdav_fixture_dir)
 mkdir -p "$wd12/sub"
 rc=0; out12=$(
   (
@@ -928,22 +941,22 @@ for child_name in authorized_keys AUTHORIZED_KEYS authorized_keys2 \
                   vault.db dump.sql backup.sql DUMP.SQL \
                   wallet.dat WALLET certs CERTS private \
                   credentials .netrc htpasswd db.sqlite3; do
-  wd13=$(mktemp -d)
+  wd13=$(webdav_fixture_dir)
   mkdir -p "$wd13/sub"
   : >"$wd13/sub/$child_name" 2>/dev/null || mkdir -p "$wd13/sub/$child_name"
   rc=0; ( tsm_webdav_dir_scan_ok "$wd13" ) >/dev/null 2>&1 || rc=$?
   check "第十三轮7 WEBDAV_DIR 敏感子项拒绝 [$child_name]" 1 "$rc"
 done
 # 子项是敏感名目录（内含无害文件）同样拒绝
-wd13=$(mktemp -d)
+wd13=$(webdav_fixture_dir)
 mkdir -p "$wd13/certs"
 : >"$wd13/certs/notes.txt"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd13" ) >/dev/null 2>&1 || rc=$?
 check "第十三轮7 WEBDAV_DIR certs 子目录拒绝" 1 "$rc"
 # 无害子项不误拒
-wd13=$(mktemp -d)
+wd13=$(webdav_fixture_dir)
 mkdir -p "$wd13/docs"
-: >"$wd13/docs/notes.txt" "$wd13/photo.jpg" "$wd13/monkey.txt" \
+touch -- "$wd13/docs/notes.txt" "$wd13/photo.jpg" "$wd13/monkey.txt" \
   "$wd13/keyboard.txt" "$wd13/envelope.txt" "$wd13/certification.txt"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd13" ) >/dev/null 2>&1 || rc=$?
 check "第十三轮7 WEBDAV_DIR 无害子项放行" 0 "$rc"
@@ -957,19 +970,19 @@ done
 
 # --- 第十三轮 8：子项符号链接扫目标子树 ---
 # 链接指向无害名目录、内含敏感文件/子目录：拒绝
-wd13_base=$(mktemp -d)
+wd13_base=$(webdav_fixture_dir)
 mkdir -p "$wd13_base/wd" "$wd13_base/appdata/sub"
 : >"$wd13_base/appdata/sub/id_rsa"
 ln -s "$wd13_base/appdata" "$wd13_base/wd/link"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd13_base/wd" ) >/dev/null 2>&1 || rc=$?
 check "第十三轮8 链接目标子树含 id_rsa 拒绝" 1 "$rc"
-wd13_base=$(mktemp -d)
+wd13_base=$(webdav_fixture_dir)
 mkdir -p "$wd13_base/wd" "$wd13_base/appdata/vaultwarden"
 ln -s "$wd13_base/appdata" "$wd13_base/wd/link"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd13_base/wd" ) >/dev/null 2>&1 || rc=$?
 check "第十三轮8 链接目标子树含 vaultwarden 拒绝" 1 "$rc"
 # 嵌套链接：目标子树里的链接再指向含敏感文件的目录
-wd13_base=$(mktemp -d)
+wd13_base=$(webdav_fixture_dir)
 mkdir -p "$wd13_base/wd" "$wd13_base/appdata" "$wd13_base/other"
 : >"$wd13_base/other/dump.sql"
 ln -s "$wd13_base/other" "$wd13_base/appdata/inner"
@@ -977,29 +990,29 @@ ln -s "$wd13_base/appdata" "$wd13_base/wd/link"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd13_base/wd" ) >/dev/null 2>&1 || rc=$?
 check "第十三轮8 嵌套链接目标含 dump.sql 拒绝" 1 "$rc"
 # 链接指向无害子树放行；链接回祖先（防环）不挂死不误拒
-wd13_base=$(mktemp -d)
+wd13_base=$(webdav_fixture_dir)
 mkdir -p "$wd13_base/wd/sub" "$wd13_base/appdata/docs"
-: >"$wd13_base/appdata/docs/notes.txt" "$wd13_base/wd/sub/notes.txt"
+touch -- "$wd13_base/appdata/docs/notes.txt" "$wd13_base/wd/sub/notes.txt"
 ln -s "$wd13_base/appdata" "$wd13_base/wd/link"
 ln -s .. "$wd13_base/wd/sub/up"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd13_base/wd" ) >/dev/null 2>&1 || rc=$?
 check "第十三轮8 链接无害子树+回祖先防环放行" 0 "$rc"
 # 链接指向敏感文件（链接名无害）拒绝
-wd13_base=$(mktemp -d)
+wd13_base=$(webdav_fixture_dir)
 mkdir -p "$wd13_base/wd" "$wd13_base/appdata"
 : >"$wd13_base/appdata/vault.db"
 ln -s "$wd13_base/appdata/vault.db" "$wd13_base/wd/data"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd13_base/wd" ) >/dev/null 2>&1 || rc=$?
 check "第十三轮8 链接指向 vault.db 拒绝" 1 "$rc"
 # 目标子树深度超限 fail-closed 并明说
-wd13_base=$(mktemp -d)
+wd13_base=$(webdav_fixture_dir)
 mkdir -p "$wd13_base/wd" "$wd13_base/appdata/a/b/c/d/e/f/g"
 ln -s "$wd13_base/appdata" "$wd13_base/wd/link"
 rc=0; out13=$( ( tsm_webdav_dir_scan_ok "$wd13_base/wd" ) 2>&1 ) || rc=$?
 check "第十三轮8 链接目标深度超限拒绝" 1 "$rc"
 case $out13 in *"扫描上限"*) check "第十三轮8 链接目标深度超限明说" 1 1 ;; *) check "第十三轮8 链接目标深度超限明说" 1 0 ;; esac
 # 条目上限为全部树合计：主目录 6000 + 目标子树 6000 超限
-wd13_base=$(mktemp -d)
+wd13_base=$(webdav_fixture_dir)
 mkdir -p "$wd13_base/wd" "$wd13_base/appdata"
 touch "$wd13_base/wd"/f{1..6000} "$wd13_base/appdata"/g{1..6000}
 ln -s "$wd13_base/appdata" "$wd13_base/wd/link"
@@ -1007,7 +1020,7 @@ rc=0; out13=$( ( tsm_webdav_dir_scan_ok "$wd13_base/wd" ) 2>&1 ) || rc=$?
 check "第十三轮8 主目录+目标子树条目合计超限拒绝" 1 "$rc"
 case $out13 in *"扫描上限"*) check "第十三轮8 条目合计超限明说" 1 1 ;; *) check "第十三轮8 条目合计超限明说" 1 0 ;; esac
 # 目标子树 find 出错 fail-closed（打桩只让目标树 find 失败）
-wd13_base=$(mktemp -d)
+wd13_base=$(webdav_fixture_dir)
 mkdir -p "$wd13_base/wd" "$wd13_base/appdata"
 : >"$wd13_base/appdata/notes.txt"
 ln -s "$wd13_base/appdata" "$wd13_base/wd/link"
@@ -1025,7 +1038,7 @@ rc=0; out13=$(
 check "第十三轮8 链接目标 find 出错拒绝" 1 "$rc"
 case $out13 in *"子项扫描失败"*) check "第十三轮8 链接目标 find 出错明说" 1 1 ;; *) check "第十三轮8 链接目标 find 出错明说" 1 0 ;; esac
 # 符号链接嵌套跳数超限 fail-closed
-wd13_base=$(mktemp -d)
+wd13_base=$(webdav_fixture_dir)
 mkdir -p "$wd13_base/wd"
 for i in 0 1 2 3 4 5 6 7 8 9; do mkdir -p "$wd13_base/app$i"; done
 for i in 0 1 2 3 4 5 6 7 8; do ln -s "$wd13_base/app$((i + 1))" "$wd13_base/app$i/next"; done
@@ -1148,13 +1161,12 @@ rc=0; out13=$(tsm_panel_bind_check "$panel13" 2>&1) || rc=$?
 check "第十三轮10 面板公网+代理仍 rc=2" 2 "$rc"
 case $out13 in *"反向代理"*) check "第十三轮10 面板公网时附带代理注意" 1 1 ;; *) check "第十三轮10 面板公网时附带代理注意" 1 0 ;; esac
 # --- 第十四轮 11：内容扫描移出配置校验，只在 plan/check 做 ---
-# 数据目录正常增长（超条目上限、存 backup.zip、嵌套超深）：
+# 数据目录正常增长（存 backup.zip、嵌套超深）：
 # 配置校验（词法+信任）必须通过，不砖无关命令；plan 与显式
 # check 必须拒绝。
-wd14=$(mktemp -d)
+wd14=$(webdav_fixture_dir)
 mkdir -p "$wd14/a/b/c/d/e/f/g"
 : >"$wd14/backup.zip"
-touch "$wd14"/f{1..10001}
 rc=0; ( TSM_WEBDAV_DIR=$wd14 tsm_conf_validate ) >/dev/null 2>&1 || rc=$?
 check "第十四轮11 数据目录增长配置校验不砖" 0 "$rc"
 rc=0; ( tsm_webdav_dir_ok "$wd14" ) >/dev/null 2>&1 || rc=$?
@@ -1166,20 +1178,20 @@ rc=0; out14=$( ( TSM_WEBDAV_DIR=$wd14 tsm_webdav_plan 100.101.102.103 ) 2>&1 ) |
 check "第十四轮11 webdav plan 内容拒绝 rc" 1 "$rc"
 case $out14 in *"拒绝生成计划"*"内容扫描"*) check "第十四轮11 plan 明说内容扫描拒绝" 1 1 ;; *) check "第十四轮11 plan 明说内容扫描拒绝" 1 0 ;; esac
 # 干净专用目录 check 通过、plan 正常生成
-wd14=$(mktemp -d)
+wd14=$(webdav_fixture_dir)
 mkdir -p "$wd14/docs"
 : >"$wd14/docs/notes.txt"
 rc=0; out14=$( ( TSM_WEBDAV_DIR=$wd14 tsm_webdav_check ) 2>&1 ) || rc=$?
 check "第十四轮11 干净目录 check 通过 rc" 0 "$rc"
 case $out14 in *"[正常]"*"内容扫描均通过"*) check "第十四轮11 check 通过明说" 1 1 ;; *) check "第十四轮11 check 通过明说" 1 0 ;; esac
 # 扫描清单字节上限 fail-closed 并明说（内部变量调小上限注入）
-wd14=$(mktemp -d)
+wd14=$(webdav_fixture_dir)
 touch "$wd14"/file-with-a-fairly-long-name-{1..200}
 rc=0; out14=$( ( _TSM_WEBDAV_SCAN_MAX_BYTES=1024 tsm_webdav_dir_scan_ok "$wd14" ) 2>&1 ) || rc=$?
 check "第十四轮11 清单字节超限拒绝 rc" 1 "$rc"
 case $out14 in *"清单超过扫描上限"*"字节"*) check "第十四轮11 清单超限明说" 1 1 ;; *) check "第十四轮11 清单超限明说" 1 0 ;; esac
 # 扫描超时 fail-closed 并明说（find 打桩慢速、时限调小注入）
-wd14=$(mktemp -d)
+wd14=$(webdav_fixture_dir)
 rc=0; out14=$(
   (
     find() { sleep 3; }
@@ -1195,13 +1207,13 @@ for child_name in id_rsa_old id_ed25519.bak authorized_keys.bak \
                   vault.sqlite3-wal server.key.bak cert.pem.old \
                   my-password.txt app-secret.json secret.key \
                   .npmrc .pypirc client.ovpn putty.ppk; do
-  wd14=$(mktemp -d)
+  wd14=$(webdav_fixture_dir)
   : >"$wd14/$child_name"
   rc=0; ( tsm_webdav_dir_scan_ok "$wd14" ) >/dev/null 2>&1 || rc=$?
   check "第十四轮低危 敏感文件名变体拒绝 [$child_name]" 1 "$rc"
 done
-wd14=$(mktemp -d)
-: >"$wd14/notes.txt" "$wd14/photo.jpg" "$wd14/report.pdf"
+wd14=$(webdav_fixture_dir)
+touch -- "$wd14/notes.txt" "$wd14/photo.jpg" "$wd14/report.pdf"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd14" ) >/dev/null 2>&1 || rc=$?
 check "第十四轮低危 无害子项仍放行" 0 "$rc"
 
@@ -1322,7 +1334,7 @@ check "第十四轮低危 tab 缩进非零" 1 "$rc"
 case $out14 in *"无法判定"*"tab"*) check "第十四轮低危 tab 明说无法判定" 1 1 ;; *) check "第十四轮低危 tab 明说无法判定" 1 0 ;; esac
 
 # --- 第十四轮低危：配置路径尾斜杠规范化接受 ---
-wd14=$(mktemp -d)
+wd14=$(webdav_fixture_dir)
 rc=0; out14=$(
   (
     TSM_WEBDAV_DIR=$wd14/
@@ -1429,7 +1441,7 @@ done
 # denylist 补 kubeconfig/sshkey
 for child_name in kubeconfig KUBECONFIG my-kubeconfig.yaml kubeconfig.bak \
                   sshkey my-sshkey sshkey_old; do
-  wd15=$(mktemp -d)
+  wd15=$(webdav_fixture_dir)
   : >"$wd15/$child_name"
   rc=0; ( tsm_webdav_dir_scan_ok "$wd15" ) >/dev/null 2>&1 || rc=$?
   check "第十五轮低危 denylist拒绝 [$child_name]" 1 "$rc"
@@ -1438,8 +1450,8 @@ for bad_dir in /srv/kubeconfig /srv/app/sshkey/webdav; do
   rc=0; ( TSM_WEBDAV_DIR=$bad_dir tsm_conf_validate ) >/dev/null 2>&1 || rc=$?
   check "第十五轮低危 denylist路径段拒绝 [$bad_dir]" 1 "$rc"
 done
-wd15=$(mktemp -d)
-: >"$wd15/keynote.txt" "$wd15/keyboard.txt" "$wd15/sshkeyboard.txt"
+wd15=$(webdav_fixture_dir)
+touch -- "$wd15/keynote.txt" "$wd15/keyboard.txt" "$wd15/sshkeyboard.txt"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd15" ) >/dev/null 2>&1 || rc=$?
 check "第十五轮低危 denylist无害名放行" 0 "$rc"
 # flock 缺失明确报错不伪装锁忙
@@ -1900,7 +1912,7 @@ for child_name in vault-warden VAULT-WARDEN my-vault-warden-data \
                   my-headscale headscale.db \
                   service-account.json prod-service-account.json \
                   service-account-key.json service_account.json; do
-  wd17=$(mktemp -d)
+  wd17=$(webdav_fixture_dir)
   : >"$wd17/$child_name"
   rc=0; ( tsm_webdav_dir_scan_ok "$wd17" ) >/dev/null 2>&1 || rc=$?
   check "第十七轮低危 denylist子项拒绝 [$child_name]" 1 "$rc"
@@ -1912,8 +1924,8 @@ for bad_dir in /srv/vault-warden/webdav /srv/app/wireguard/webdav \
   rc=0; ( tsm_webdav_dir_ok "$bad_dir" ) >/dev/null 2>&1 || rc=$?
   check "第十七轮低危 denylist路径段拒绝 [$bad_dir]" 1 "$rc"
 done
-wd17=$(mktemp -d)
-: >"$wd17/vault-wardrobe.txt" "$wd17/wireguardian.txt" \
+wd17=$(webdav_fixture_dir)
+touch -- "$wd17/vault-wardrobe.txt" "$wd17/wireguardian.txt" \
   "$wd17/headscaler.txt" "$wd17/service-accountant.json"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd17" ) >/dev/null 2>&1 || rc=$?
 check "第十七轮低危 denylist无害名放行" 0 "$rc"
@@ -2208,7 +2220,7 @@ for child_name in bit-warden BIT-WARDEN my-bit-warden-data \
                   prod-serviceaccount.json serviceaccount-key.json \
                   serviceaccounts.json service.account.json \
                   serviceaccount; do
-  wd18=$(mktemp -d)
+  wd18=$(webdav_fixture_dir)
   : >"$wd18/$child_name"
   rc=0; ( tsm_webdav_dir_scan_ok "$wd18" ) >/dev/null 2>&1 || rc=$?
   check "第十八轮低危b denylist子项拒绝 [$child_name]" 1 "$rc"
@@ -2219,8 +2231,8 @@ for bad_dir in /srv/bit-warden/webdav /srv/serviceaccount.json/webdav \
   rc=0; ( tsm_webdav_dir_ok "$bad_dir" ) >/dev/null 2>&1 || rc=$?
   check "第十八轮低危b denylist路径段拒绝 [$bad_dir]" 1 "$rc"
 done
-wd18=$(mktemp -d)
-: >"$wd18/bit-wardrobe.txt" "$wd18/serviceaccountant.json"
+wd18=$(webdav_fixture_dir)
+touch -- "$wd18/bit-wardrobe.txt" "$wd18/serviceaccountant.json"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd18" ) >/dev/null 2>&1 || rc=$?
 check "第十八轮低危b denylist无害名放行" 0 "$rc"
 for ok_dir in /srv/bit-wardrobe/webdav /srv/serviceaccountant.json/webdav; do
@@ -2500,7 +2512,7 @@ unset _TSM_CLOUDFLARED_PROC_FIXTURE
 # --- 第十九轮低危：denylist 补 gcloud/.azure/rclone.conf ---
 for child_name in gcloud .azure rclone.conf prod-gcloud \
                   .azure.bak prod-rclone.conf.bak; do
-  wd19=$(mktemp -d)
+  wd19=$(webdav_fixture_dir)
   : >"$wd19/$child_name"
   rc=0; ( tsm_webdav_dir_scan_ok "$wd19" ) >/dev/null 2>&1 || rc=$?
   check "第十九轮低危 denylist子项拒绝 [$child_name]" 1 "$rc"
@@ -2511,8 +2523,8 @@ for bad_dir in /srv/gcloud/webdav /srv/.azure/webdav \
   rc=0; ( tsm_webdav_dir_ok "$bad_dir" ) >/dev/null 2>&1 || rc=$?
   check "第十九轮低危 denylist路径段拒绝 [$bad_dir]" 1 "$rc"
 done
-wd19=$(mktemp -d)
-: >"$wd19/gcloudy.txt" "$wd19/azure-data" "$wd19/rclone.txt"
+wd19=$(webdav_fixture_dir)
+touch -- "$wd19/gcloudy.txt" "$wd19/azure-data" "$wd19/rclone.txt"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd19" ) >/dev/null 2>&1 || rc=$?
 check "第十九轮低危 denylist无害名放行" 0 "$rc"
 for ok_dir in /srv/gcloudy/webdav /srv/azure-data/webdav \
@@ -2525,7 +2537,7 @@ done
 # status 暴露 rc=2、plan 拒绝 rc=1，菜单退出码须为 2
 cf19_bin=$TSM_STATE/cf19-bin
 # 数据目录须在状态目录之外（状态子树本身在 denylist 内）
-wd19=$(mktemp -d)
+wd19=$(webdav_fixture_dir)
 mkdir -p "$cf19_bin" "$wd19/menu-webdav"
 cat >"$cf19_bin/ss" <<'EOF'
 #!/usr/bin/env bash
@@ -3014,7 +3026,7 @@ for child_name in gh doctl fly .fly prod-gh my-doctl-data \
                   prod-deploy_key wg0.conf wg1.conf.bak \
                   my-wg0.conf keyfile key-file \
                   age-identity.txt prod-age-identity.txt; do
-  wd21=$(mktemp -d)
+  wd21=$(webdav_fixture_dir)
   : >"$wd21/$child_name"
   rc=0; ( tsm_webdav_dir_scan_ok "$wd21" ) >/dev/null 2>&1 || rc=$?
   check "第二十一轮低危 denylist子项拒绝 [$child_name]" 1 "$rc"
@@ -3026,8 +3038,8 @@ for bad_dir in /srv/gh/webdav /srv/doctl/webdav \
   rc=0; ( tsm_webdav_dir_ok "$bad_dir" ) >/dev/null 2>&1 || rc=$?
   check "第二十一轮低危 denylist路径段拒绝 [$bad_dir]" 1 "$rc"
 done
-wd21=$(mktemp -d)
-: >"$wd21/butterfly.txt" "$wd21/right.txt" "$wd21/high.txt" \
+wd21=$(webdav_fixture_dir)
+touch -- "$wd21/butterfly.txt" "$wd21/right.txt" "$wd21/high.txt" \
   "$wd21/deploy-keyboard.txt" "$wd21/keyfiles.txt"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd21" ) >/dev/null 2>&1 || rc=$?
 check "第二十一轮低危 denylist无害名放行" 0 "$rc"
@@ -3156,7 +3168,7 @@ for child_name in api-key api-key.txt prod-api-key api_keys.json \
                   apikey.txt my-apikey auth.json prod-auth.json \
                   auth.json.bak clash mihomo clash-config \
                   my-clash .clash clash.yaml; do
-  wd22=$(mktemp -d)
+  wd22=$(webdav_fixture_dir)
   : >"$wd22/$child_name"
   rc=0; ( tsm_webdav_dir_scan_ok "$wd22" ) >/dev/null 2>&1 || rc=$?
   check "第二十二轮低危 denylist子项拒绝 [$child_name]" 1 "$rc"
@@ -3167,8 +3179,8 @@ for bad_dir in /srv/api-key/webdav /srv/auth.json/webdav \
   rc=0; ( tsm_webdav_dir_ok "$bad_dir" ) >/dev/null 2>&1 || rc=$?
   check "第二十二轮低危 denylist路径段拒绝 [$bad_dir]" 1 "$rc"
 done
-wd22=$(mktemp -d)
-: >"$wd22/api-keyboard.txt" "$wd22/author.json" \
+wd22=$(webdav_fixture_dir)
+touch -- "$wd22/api-keyboard.txt" "$wd22/author.json" \
   "$wd22/clashroyale.txt" "$wd22/authors.json"
 rc=0; ( tsm_webdav_dir_scan_ok "$wd22" ) >/dev/null 2>&1 || rc=$?
 check "第二十二轮低危 denylist无害名放行" 0 "$rc"

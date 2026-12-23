@@ -1,131 +1,13 @@
 #!/usr/bin/env bash
 # 白名单文法回归（OT 拍板取代逐形态枚举修复）。全部 stub。
 cd "$(dirname "$0")/.." || exit 1
-export TSM_TEST_MODE=1
-TSM_STATE=$(mktemp -d)
-export TSM_STATE
-export TSM_CONF=$TSM_STATE/tvm.conf
-export TSM_GUARD_STATE=$TSM_STATE/guard.state
-export TSM_FW_SNAPSHOT=$TSM_STATE/firewall.snapshot
-export TSM_LOG=$TSM_STATE/manager.log
-export TSM_LOCK=$TSM_STATE/manager.lock
-export TSM_SETUP_POLL_TRIES=5 TSM_SETUP_POLL_INTERVAL=0
-mkdir -p "$TSM_STATE/bin" "$TSM_STATE/cf" "$TSM_STATE/ssh" \
-  "$TSM_STATE/cloudflared" "$TSM_STATE/panel" \
-  "$TSM_STATE/panel-install"
-export TSM_TAILSCALE_CMD=$TSM_STATE/bin/tailscale
-export TSM_CLOUDFLARED_CMD=$TSM_STATE/bin/cloudflared
-export TSM_SYSTEMCTL_CMD=$TSM_STATE/bin/systemctl
-export TSM_APT_GET_CMD=$TSM_STATE/bin/apt-get
-export TSM_DNF_CMD=$TSM_STATE/bin/dnf
-export TSM_CURL_CMD=$TSM_STATE/bin/curl
-export TSM_SSHD_CMD=$TSM_STATE/bin/sshd
-export TSM_SETUP_OS_RELEASE=$TSM_STATE/os-release
-export TSM_SETUP_SSHD_DROPIN=$TSM_STATE/ssh/sshd-dropin.conf
-export TSM_SETUP_SSH_SOCKET_DROPIN=$TSM_STATE/ssh/socket-dropin.conf
-export TSM_CLOUDFLARED_CONF=$TSM_STATE/cloudflared/config.yml
-export TSM_SETUP_CF_CERT=$TSM_STATE/cf/cert.pem
-export TSM_SETUP_CF_CRED_DIR=$TSM_STATE/cf
-export TSM_SETUP_PANEL_PATHS=$TSM_STATE/no-panel-here
-export TSM_SETUP_PANEL_CONF_FILES=$TSM_STATE/panel/app.yaml
-printf 'ID=ubuntu\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\n' \
-  >"$TSM_SETUP_OS_RELEASE"
-printf 'stub-cert\n' >"$TSM_SETUP_CF_CERT"
-: >"$TSM_STATE/calls.log"
-
-make_stub() {
-  cat >"$TSM_STATE/bin/$1" <<EOF
-#!/usr/bin/env bash
-{
-  echo "CMD $1 \$*"
-  env | sort
-  echo "ENDCMD"
-} >>"$TSM_STATE/calls.log"
-$2
-EOF
-  chmod +x "$TSM_STATE/bin/$1"
-}
-make_stub tailscale '
-case "$1" in
-  version) echo "1.86.0" ;;
-  status)
-    printf "{\"BackendState\":\"Running\",\"MagicDNSSuffix\":\"tail1234.ts.net\",\"Self\":{\"Online\":true,\"DNSName\":\"vps.tail1234.ts.net.\",\"TailscaleIPs\":[\"100.101.102.103\"],\"Tags\":[],\"KeyExpiry\":\"0001-01-01T00:00:00Z\"}}\n" ;;
-  debug)
-    printf "{\"Hostname\":\"vps\",\"RouteAll\":false,\"CorpDNS\":true,\"ShieldsUp\":false,\"RunSSH\":false}\n" ;;
-  ip) echo "100.101.102.103" ;;
-  *) exit 0 ;;
-esac'
-make_stub cloudflared '
-case "$*" in
-  --version) echo "cloudflared version 2025.1.0 (stub)" ;;
-  *"ingress validate"*) echo OK ;;
-  "tunnel route dns "*) echo "Added CNAME stub" ;;
-  "tunnel create "*) echo "Created tunnel 11111111-2222-3333-4444-555555555555" ;;
-  *) exit 0 ;;
-esac'
-make_stub systemctl '
-case "$1" in
-  is-active) echo active ;;
-  is-enabled) echo enabled ;;
-  *) echo ok ;;
-esac'
-make_stub apt-get 'exit 0'
-make_stub dnf 'exit 0'
-make_stub curl 'exit 0'
-make_stub sshd '
-case "$1" in
-  -T) cat "'"$TSM_STATE"'/sshd-T.txt" ;;
-  -t) exit 0 ;;
-  *) exit 0 ;;
-esac'
-cat >"$TSM_STATE/bin/ss" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "${FAKE_SS:-Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process}"
-EOF
-chmod +x "$TSM_STATE/bin/ss"
-export PATH="$TSM_STATE/bin:$PATH"
-
-fail=0
-check() {
-  if [[ $2 == "$3" ]]; then echo "ok - $1"; else
-    echo "FAIL - $1: 期望[$2] 实际[$3]"; fail=1; fi
-}
-has() { case $2 in *"$3"*) check "$1" 1 1 ;; *) check "$1" 1 0 ;; esac; }
-reset_base() {
-  printf 'TSM_SSH_PORT=22\n' >"$TSM_CONF"
-  TSM_SSH_PORT=22 TSM_TAILNET_PORTS="" TSM_VW_PORTS=""
-  printf 'port 22\nlistenaddress 100.101.102.103:22\n' \
-    >"$TSM_STATE/sshd-T.txt"
-  export FAKE_SS='Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
-tcp LISTEN 0 128 100.101.102.103:9999 0.0.0.0:* users:(("1panel",pid=2,fd=3))
-tcp LISTEN 0 128 100.101.102.103:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))'
-  export TSM_SETUP_PANEL_PATHS=$TSM_STATE/no-panel-here
-  export TSM_SETUP_PANEL_CONF_FILES=$TSM_STATE/panel/app.yaml
-  export TSM_CLOUDFLARED_CONF=$TSM_STATE/cloudflared/config.yml
-  rm -rf "$TSM_STATE/panel/app.yaml" "$TSM_CLOUDFLARED_CONF"
-  rm -f "$TSM_GUARD_STATE" "$TSM_FW_SNAPSHOT" \
-    "$TSM_STATE/cf/cred.json"
-  unset TSM_SSH_SOCKET_DIRS TSM_TEST_UNIT_STATES
-  cat >"$TSM_CLOUDFLARED_CONF" <<'EOF'
-tunnel: 11111111-2222-3333-4444-555555555555
-credentials-file: /tmp/x.json
-ingress:
-  - service: http_status:404
-EOF
-}
-reset_base
-
-# shellcheck disable=SC1091
-source scripts/tvm-common.sh
-for _m in status audit firewall guard vhm-link tunnel webdav update setup; do
-  tsm_load_lib "$_m"
-done
+source tests/tunnel-fixture.sh || exit 1
 
 # --- 白名单文法回归（OT 拍板取代逐形态枚举）---
 # 白名单内：tvm 生成形态 + CF 文档标准形态解析
-# 正确、add/remove 无损可行；白名单外整类全门
-# （分类器/no_public/危险/unsupported/面板交叉/
-# add/remove）拒绝+行号提示+文件不变；管理路由
+# 正确、add/remove 无损可行；白名单外逐例拒绝
+# 并提示行号与改法，结构类别代表覆盖分类器/
+# no_public/危险/unsupported/面板交叉/改写与文件不变；管理路由
 # 与模式硬拦截保持。全部 stub。
 P='tunnel: 1111\ncredentials-file: /tmp/x.json\n'
 ING='ingress:\n  - hostname: blog.example.com\n    service: http://localhost:3000\n'
@@ -377,12 +259,16 @@ reset_base
 
 # 白名单外整类：全门拒绝+行号提示+文件不变
 reject_form() { # $1=标签 $2=期望行号字样 $3=形态
-  reset_base
   printf '%b' "$3" >"$TSM_CLOUDFLARED_CONF"
-  wl=$(_tsm_tunnel_whitelist_problem "$TSM_CLOUDFLARED_CONF")
-  has "$1 白名单行号" "$wl" "$2"
-  case $wl in *"请"*) check "$1 白名单改法提示" 1 1 ;;
+  local problem
+  problem=$(_tsm_tunnel_whitelist_problem "$TSM_CLOUDFLARED_CONF")
+  has "$1 白名单行号" "$problem" "$2"
+  case $problem in *"请"*) check "$1 白名单改法提示" 1 1 ;;
     *) check "$1 白名单改法提示" 1 0 ;; esac
+}
+reject_entrypoints() {
+  reject_form "$@"
+  local cls rc before add_out
   cls=$(tsm_tunnel_yaml_unparsable "$TSM_CLOUDFLARED_CONF")
   has "$1 分类器白名单" "$cls" "白名单外形态"
   has "$1 分类器行号" "$cls" "$2"
@@ -410,7 +296,7 @@ reject_form() { # $1=标签 $2=期望行号字样 $3=形态
     "$(cat "$TSM_CLOUDFLARED_CONF")"
 }
 
-reject_form "flow顶层" "第 1 行" \
+reject_entrypoints "flow顶层" "第 1 行" \
   "{tunnel: 1111, ingress: [{hostname: blog.example.com, service: http://localhost:3000}, {service: http_status:404}]}\n"
 reject_form "flow-ingress" "第 3 行" \
   "${P}ingress: [{hostname: blog.example.com, service: http://localhost:3000}, {service: http_status:404}]\n"
@@ -420,43 +306,43 @@ reject_form "flow-origin" "第 3 行" \
   "${P}originRequest: {connectTimeout: 30s}\n${ING}${TAIL}"
 reject_form "flow字段值" "第 5 行" \
   "${P}ingress:\n  - hostname: blog.example.com\n    service: {url: http://localhost:3000}\n${TAIL}"
-reject_form "锚点值" "第 1 行" \
+reject_entrypoints "锚点值" "第 1 行" \
   "tunnel: &a 1111\ncredentials-file: /tmp/x.json\n${ING}${TAIL}"
 reject_form "锚点键" "第 4 行" \
   "${P}ingress:\n  - &a hostname: blog.example.com\n    service: http://localhost:3000\n${TAIL}"
-reject_form "别名值" "第 5 行" \
+reject_entrypoints "别名值" "第 5 行" \
   "${P}ingress:\n  - hostname: blog.example.com\n    service: *svc\n${TAIL}"
 reject_form "别名条目" "第 4 行" \
   "${P}ingress:\n  - *route\n${TAIL}"
-reject_form "标签值" "第 5 行" \
+reject_entrypoints "标签值" "第 5 行" \
   "${P}ingress:\n  - hostname: blog.example.com\n    service: !!str http://localhost:3000\n${TAIL}"
 reject_form "verbatim标签" "第 3 行" \
   "${P}originRequest: !<tag:x> {connectTimeout: 30s}\n${ING}${TAIL}"
-reject_form "合并键顶层" "第 3 行" \
+reject_entrypoints "合并键顶层" "第 3 行" \
   "${P}<<: *base\n${ING}${TAIL}"
 reject_form "合并键origin" "第 4 行" \
   "${P}originRequest:\n  <<: *base\n${ING}${TAIL}"
-reject_form "显式键顶层" "第 3 行" \
+reject_entrypoints "显式键顶层" "第 3 行" \
   "${P}? ingress\n: []\n"
 reject_form "显式键条目" "第 4 行" \
   "${P}ingress:\n  - ? hostname\n    : blog.example.com\n    service: http://localhost:3000\n${TAIL}"
 reject_form "block-hostname" "第 4 行" \
   "${P}ingress:\n  - hostname: >-\n      blog.example.com\n    service: http://localhost:3000\n${TAIL}"
-reject_form "block-service" "第 5 行" \
+reject_entrypoints "block-service" "第 5 行" \
   "${P}ingress:\n  - hostname: blog.example.com\n    service: |\n      http://localhost:3000\n${TAIL}"
 reject_form "block-note" "第 4 行" \
   "${P}originRequest:\n  note: |\n    proxyType: socks\n${ING}${TAIL}"
-reject_form "引号键顶层" "第 3 行" \
+reject_entrypoints "引号键顶层" "第 3 行" \
   "${P}\"ingress\":\n  - service: http_status:404\n"
 reject_form "引号键条目" "第 4 行" \
   "${P}ingress:\n  - 'hostname': blog.example.com\n    service: http://localhost:3000\n${TAIL}"
 reject_form "转义键" "第 4 行" \
   "${P}ingress:\n  - \"host\\\\u006eame\": blog.example.com\n    service: http://localhost:3000\n${TAIL}"
-reject_form "转义值" "第 4 行" \
+reject_entrypoints "转义值" "第 4 行" \
   "${P}ingress:\n  - hostname: \"blog\\\\u002eexample.com\"\n    service: http://localhost:3000\n${TAIL}"
 reject_form "单引号双写" "第 4 行" \
   "${P}ingress:\n  - hostname: 'blog''s.example.com'\n    service: http://localhost:3000\n${TAIL}"
-reject_form "重复顶层键" "第 2 行" \
+reject_entrypoints "重复顶层键" "第 2 行" \
   "tunnel: 1111\ntunnel: 2222\n${ING}${TAIL}"
 reject_form "重复ingress键" "第 5 行" \
   "${P}ingress:\n  - service: http_status:404\ningress:\n  - service: http_status:404\n"
@@ -466,9 +352,9 @@ reject_form "重复origin子键" "第 5 行" \
   "${P}originRequest:\n  connectTimeout: 30s\n  connectTimeout: 10s\n${ING}${TAIL}"
 reject_form "重复hostname-path" "第 7 行" \
   "${P}ingress:\n  - hostname: blog.example.com\n    path: /api/\n    service: http://localhost:3000\n  - hostname: blog.example.com\n    path: /api/\n    service: http://localhost:3001\n${TAIL}"
-reject_form "tab缩进" "第 4 行" \
+reject_entrypoints "tab缩进" "第 4 行" \
   "${P}ingress:\n\t- service: http_status:404\n"
-reject_form "未知顶层logfile" "第 3 行" \
+reject_entrypoints "未知顶层logfile" "第 3 行" \
   "${P}logfile: /var/log/cf.log\n${ING}${TAIL}"
 reject_form "未知顶层url" "第 3 行" \
   "${P}url: http://localhost:3000\n${ING}${TAIL}"
@@ -480,11 +366,11 @@ reject_form "origin-access嵌套" "第 4 行" \
   "${P}originRequest:\n  access:\n    required: true\n${ING}${TAIL}"
 reject_form "未知warp子键" "第 4 行" \
   "${P}warp-routing:\n  foo: true\n${ING}${TAIL}"
-reject_form "多行平标量" "第 5 行" \
+reject_entrypoints "多行平标量" "第 5 行" \
   "${P}ingress:\n  - hostname: blog\n      .example.com\n    service: http://localhost:3000\n${TAIL}"
 reject_form "多行引号" "第 4 行" \
   "${P}ingress:\n  - hostname: \"blog\n      .example.com\"\n    service: http://localhost:3000\n${TAIL}"
-reject_form "无缩进序列" "第 4 行" \
+reject_entrypoints "无缩进序列" "第 4 行" \
   "${P}ingress:\n- hostname: blog.example.com\n  service: http://localhost:3000\n- service: http_status:404\n"
 reject_form "条目4空格缩进" "第 4 行" \
   "${P}ingress:\n    - hostname: blog.example.com\n      service: http://localhost:3000\n    - service: http_status:404\n"
@@ -494,23 +380,23 @@ reject_form "origin子键缩进不一致" "第 4 行" \
   "${P}originRequest:\n   connectTimeout: 30s\n${ING}${TAIL}"
 reject_form "中间列头" "第 5 行" \
   "${P}originRequest:\n  connectTimeout: 30s\n other: |\n    proxyType: socks\n${ING}${TAIL}"
-reject_form "文档标记" "第 1 行" \
+reject_entrypoints "文档标记" "第 1 行" \
   "---\n${P}${ING}${TAIL}"
 reject_form "多文档" "第 7 行" \
   "${P}${ING}${TAIL}---\ntunnel: 2222\n"
-reject_form "尾随垃圾引号后" "第 4 行" \
+reject_entrypoints "尾随垃圾引号后" "第 4 行" \
   "${P}ingress:\n  - hostname: \"blog.example.com\" garbage\n    service: http://localhost:3000\n${TAIL}"
 reject_form "冒号前空格" "第 3 行" \
   "${P}ingress :\n  - service: http_status:404\n"
-reject_form "冒号后无空格" "第 4 行" \
+reject_entrypoints "冒号后无空格" "第 4 行" \
   "${P}ingress:\n  - hostname:blog.example.com\n    service: http://localhost:3000\n${TAIL}"
 reject_form "冒号后双空格" "第 4 行" \
   "${P}ingress:\n  - hostname:  blog.example.com\n    service: http://localhost:3000\n${TAIL}"
 reject_form "行尾空格" "第 4 行" \
   "${P}ingress:\n  - hostname: blog.example.com \n    service: http://localhost:3000\n${TAIL}"
-reject_form "缺catch-all" "第 5 行" \
+reject_entrypoints "缺catch-all" "第 5 行" \
   "${P}${ING}"
-reject_form "catch-all非末项" "第 5 行" \
+reject_entrypoints "catch-all非末项" "第 5 行" \
   "${P}ingress:\n  - service: http_status:404\n  - hostname: blog.example.com\n    service: http://localhost:3000\n"
 reject_form "catch-all额外字段" "第 5 行" \
   "${P}ingress:\n  - service: http_status:404\n    path: /api/\n"
@@ -528,7 +414,7 @@ reject_form "大小写Ingress" "第 3 行" \
   "${P}Ingress:\n  - service: http_status:404\n"
 reject_form "大小写Hostname" "第 4 行" \
   "${P}ingress:\n  - Hostname: blog.example.com\n    service: http://localhost:3000\n${TAIL}"
-reject_form "warp-enabled-yes" "第 4 行" \
+reject_entrypoints "warp-enabled-yes" "第 4 行" \
   "${P}warp-routing:\n  enabled: yes\n${ING}${TAIL}"
 reject_form "bastionMode-yes" "第 4 行" \
   "${P}originRequest:\n  bastionMode: yes\n${ING}${TAIL}"
@@ -538,7 +424,7 @@ reject_form "matchSNItoHost-yes" "第 4 行" \
   "${P}originRequest:\n  matchSNItoHost: yes\n${ING}${TAIL}"
 reject_form "matchSNItoHost-True条目" "第 7 行" \
   "${P}ingress:\n  - hostname: blog.example.com\n    service: https://localhost:8443\n    originRequest:\n      matchSNItoHost: True\n${TAIL}"
-reject_form "proxyPort非整数" "第 4 行" \
+reject_entrypoints "proxyPort非整数" "第 4 行" \
   "${P}originRequest:\n  proxyPort: abc\n${ING}${TAIL}"
 reject_form "connectTimeout非法" "第 4 行" \
   "${P}originRequest:\n  connectTimeout: soon\n${ING}${TAIL}"
@@ -556,9 +442,9 @@ reject_form "裸null-hostname" "第 4 行" \
   "${P}ingress:\n  - hostname: null\n    service: http://localhost:3000\n${TAIL}"
 reject_form "裸null-proxyType" "第 4 行" \
   "${P}originRequest:\n  proxyType: null\n${ING}${TAIL}"
-reject_form "空文件" "第 1 行" ""
+reject_entrypoints "空文件" "第 1 行" ""
 reject_form "只有注释" "第 1 行" "# hello\n# world\n"
-reject_form "CRLF" "第 1 行" \
+reject_entrypoints "CRLF" "第 1 行" \
   "tunnel: 1111\r\ncredentials-file: /tmp/x.json\r\ningress:\r\n  - service: http_status:404\r\n"
 
 # BOM / token 值不泄漏
@@ -587,4 +473,4 @@ has "文档 安全说明白名单" \
   "$(cat docs/安全与影响说明.md)" "白名单文法"
 has "文档 check登记" "$(cat tests/check.sh)" "test-whitelist.sh"
 
-exit $fail
+tunnel_test_finish

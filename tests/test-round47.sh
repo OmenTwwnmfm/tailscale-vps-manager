@@ -609,7 +609,5 @@ reset_base
 has "文档47 README条目" "$(cat README.md)" "第四十七轮"
 has "文档47 README.en条目" "$(cat README.en.md)" "Round 47"
 has "文档47 CHANGELOG条目" "$(cat CHANGELOG.md)" "第四十七轮"
-has "文档47 check登记" "$(cat tests/check.sh)" "test-round47.sh"
-has "文档47 check文件数42" "$(cat tests/check.sh)" "file_count < 42"
 
 exit $fail

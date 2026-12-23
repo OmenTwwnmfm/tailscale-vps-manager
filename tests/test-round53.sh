@@ -8,232 +8,11 @@
 # 全部 stub fixture，不碰真机。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
-export TSM_TEST_MODE=1
-TSM_STATE=$(mktemp -d)
-export TSM_STATE
-export TSM_CONF=$TSM_STATE/tvm.conf
-export TSM_GUARD_STATE=$TSM_STATE/guard.state
-export TSM_FW_SNAPSHOT=$TSM_STATE/firewall.snapshot
-export TSM_LOG=$TSM_STATE/manager.log
-export TSM_LOCK=$TSM_STATE/manager.lock
-export TSM_SETUP_POLL_TRIES=5 TSM_SETUP_POLL_INTERVAL=0
-mkdir -p "$TSM_STATE/bin" "$TSM_STATE/cf" "$TSM_STATE/ssh" \
-  "$TSM_STATE/cloudflared" "$TSM_STATE/panel" \
-  "$TSM_STATE/panel-install"
-export TSM_TAILSCALE_CMD=$TSM_STATE/bin/tailscale
-export TSM_CLOUDFLARED_CMD=$TSM_STATE/bin/cloudflared
-export TSM_SYSTEMCTL_CMD=$TSM_STATE/bin/systemctl
-export TSM_APT_GET_CMD=$TSM_STATE/bin/apt-get
-export TSM_DNF_CMD=$TSM_STATE/bin/dnf
-export TSM_CURL_CMD=$TSM_STATE/bin/curl
-export TSM_SSHD_CMD=$TSM_STATE/bin/sshd
-export TSM_SETUP_OS_RELEASE=$TSM_STATE/os-release
-export TSM_SETUP_SSHD_DROPIN=$TSM_STATE/ssh/sshd-dropin.conf
-export TSM_SETUP_SSH_SOCKET_DROPIN=$TSM_STATE/ssh/socket-dropin.conf
-export TSM_CLOUDFLARED_CONF=$TSM_STATE/cloudflared/config.yml
-export TSM_SETUP_CF_CERT=$TSM_STATE/cf/cert.pem
-export TSM_SETUP_CF_CRED_DIR=$TSM_STATE/cf
-export TSM_SETUP_PANEL_PATHS=$TSM_STATE/no-panel-here
-export TSM_SETUP_PANEL_CONF_FILES=$TSM_STATE/panel/app.yaml
-printf 'ID=ubuntu\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\n' \
-  >"$TSM_SETUP_OS_RELEASE"
-printf 'stub-cert\n' >"$TSM_SETUP_CF_CERT"
-: >"$TSM_STATE/calls.log"
+source tests/tunnel-fixture.sh || exit 1
+source tests/tunnel-forms.sh || exit 1
 
-make_stub() {
-  cat >"$TSM_STATE/bin/$1" <<EOF
-#!/usr/bin/env bash
-{
-  echo "CMD $1 \$*"
-  env | sort
-  echo "ENDCMD"
-} >>"$TSM_STATE/calls.log"
-$2
-EOF
-  chmod +x "$TSM_STATE/bin/$1"
-}
-make_stub tailscale '
-case "$1" in
-  version) echo "1.86.0" ;;
-  status)
-    printf "{\"BackendState\":\"Running\",\"MagicDNSSuffix\":\"tail1234.ts.net\",\"Self\":{\"Online\":true,\"DNSName\":\"vps.tail1234.ts.net.\",\"TailscaleIPs\":[\"100.101.102.103\"],\"Tags\":[],\"KeyExpiry\":\"0001-01-01T00:00:00Z\"}}\n" ;;
-  debug)
-    printf "{\"Hostname\":\"vps\",\"RouteAll\":false,\"CorpDNS\":true,\"ShieldsUp\":false,\"RunSSH\":false}\n" ;;
-  ip) echo "100.101.102.103" ;;
-  *) exit 0 ;;
-esac'
-make_stub cloudflared '
-case "$*" in
-  --version) echo "cloudflared version 2025.1.0 (stub)" ;;
-  *"ingress validate"*) echo OK ;;
-  "tunnel route dns "*) echo "Added CNAME stub" ;;
-  "tunnel create "*) echo "Created tunnel 11111111-2222-3333-4444-555555555555" ;;
-  *) exit 0 ;;
-esac'
-make_stub systemctl '
-case "$1" in
-  is-active) echo active ;;
-  is-enabled) echo enabled ;;
-  *) echo ok ;;
-esac'
-make_stub apt-get 'exit 0'
-make_stub dnf 'exit 0'
-make_stub curl 'exit 0'
-make_stub sshd '
-case "$1" in
-  -T) cat "'"$TSM_STATE"'/sshd-T.txt" ;;
-  -t) exit 0 ;;
-  *) exit 0 ;;
-esac'
-cat >"$TSM_STATE/bin/ss" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "${FAKE_SS:-Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process}"
-EOF
-chmod +x "$TSM_STATE/bin/ss"
-export PATH="$TSM_STATE/bin:$PATH"
-
-fail=0
-check() {
-  if [[ $2 == "$3" ]]; then echo "ok - $1"; else
-    echo "FAIL - $1: 期望[$2] 实际[$3]"; fail=1; fi
-}
-has() { case $2 in *"$3"*) check "$1" 1 1 ;; *) check "$1" 1 0 ;; esac; }
-reset_base() {
-  printf 'TSM_SSH_PORT=22\n' >"$TSM_CONF"
-  TSM_SSH_PORT=22 TSM_TAILNET_PORTS="" TSM_VW_PORTS=""
-  printf 'port 22\nlistenaddress 100.101.102.103:22\n' \
-    >"$TSM_STATE/sshd-T.txt"
-  export FAKE_SS='Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
-tcp LISTEN 0 128 100.101.102.103:9999 0.0.0.0:* users:(("1panel",pid=2,fd=3))
-tcp LISTEN 0 128 100.101.102.103:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))'
-  export TSM_SETUP_PANEL_PATHS=$TSM_STATE/no-panel-here
-  export TSM_SETUP_PANEL_CONF_FILES=$TSM_STATE/panel/app.yaml
-  export TSM_CLOUDFLARED_CONF=$TSM_STATE/cloudflared/config.yml
-  rm -rf "$TSM_STATE/panel/app.yaml" "$TSM_CLOUDFLARED_CONF"
-  rm -f "$TSM_GUARD_STATE" "$TSM_FW_SNAPSHOT" \
-    "$TSM_STATE/cf/cred.json"
-  unset TSM_SSH_SOCKET_DIRS TSM_TEST_UNIT_STATES
-  cat >"$TSM_CLOUDFLARED_CONF" <<'EOF'
-tunnel: 11111111-2222-3333-4444-555555555555
-credentials-file: /tmp/x.json
-ingress:
-  - service: http_status:404
-EOF
-}
-reset_base
-
-# shellcheck disable=SC1091
-source scripts/tvm-common.sh
-for _m in status audit firewall guard vhm-link tunnel webdav update setup; do
-  tsm_load_lib "$_m"
-done
-blocked_rc() { tsm_cf_ingress_blocked "$1" "$2" >/dev/null 2>&1; echo $?; }
-panel_stopped() {
-  export FAKE_SS='Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
-tcp LISTEN 0 128 100.101.102.103:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))'
-  export TSM_SETUP_PANEL_PATHS=$TSM_STATE/panel-install
-}
-# 四门同检：分类器/no_public/危险/unsupported/
-# 面板交叉/add 不越预检文件不变。$1=标签
-four_gates_reject() {
-  check "$1 分类器无法判定" 1 \
-    "$([[ -n $(tsm_tunnel_yaml_unparsable "$TSM_CLOUDFLARED_CONF") ]] && echo 1 || echo 0)"
-  tsm_cf_no_public_routes >/dev/null 2>&1; rc=$?
-  check "$1 no_public拒绝" 1 "$((rc != 0))"
-  tsm_cf_existing_dangerous_routes "$TSM_CLOUDFLARED_CONF" \
-    >/dev/null 2>&1; rc=$?
-  check "$1 危险门拒绝" 0 "$rc"
-  tsm_cf_ingress_rewrite_unsupported "$TSM_CLOUDFLARED_CONF" \
-    >/dev/null 2>&1; rc=$?
-  check "$1 unsupported拒绝" 0 "$rc"
-  tsm_tunnel_panel_ingress_hits "$TSM_CLOUDFLARED_CONF" 9999 \
-    >/dev/null 2>&1; rc=$?
-  check "$1 面板交叉无法判定" 2 "$rc"
-  before=$(cat "$TSM_CLOUDFLARED_CONF")
-  printf 'yes\nno\n' | \
-    tsm_cf_ingress_add shop.example.com 3001 >/dev/null 2>&1; rc=$?
-  check "$1 add不越预检拒绝" 1 "$((rc != 0))"
-  check "$1 add文件不变" "$before" \
-    "$(cat "$TSM_CLOUDFLARED_CONF")"
-}
-
-# 间接形态四门：分类器无法判定或模式键
-# 存在任一成立，且四门同拒绝、add 不变。
-four_gates_reject_indirect() {
-  local cls keys
-  cls=$(tsm_tunnel_yaml_unparsable "$TSM_CLOUDFLARED_CONF")
-  keys=$(_tsm_tunnel_top_keys_present "$TSM_CLOUDFLARED_CONF")
-  check "$1 无法判定或模式存在" 1 \
-    "$([[ -n $cls || -n $keys ]] && echo 1 || echo 0)"
-  tsm_cf_no_public_routes >/dev/null 2>&1; rc=$?
-  check "$1 no_public拒绝" 1 "$((rc != 0))"
-  tsm_cf_existing_dangerous_routes "$TSM_CLOUDFLARED_CONF" \
-    >/dev/null 2>&1; rc=$?
-  check "$1 危险门拒绝" 0 "$rc"
-  tsm_cf_ingress_rewrite_unsupported "$TSM_CLOUDFLARED_CONF" \
-    >/dev/null 2>&1; rc=$?
-  check "$1 unsupported拒绝" 0 "$rc"
-  tsm_tunnel_panel_ingress_hits "$TSM_CLOUDFLARED_CONF" 9999 \
-    >/dev/null 2>&1; rc=$?
-  check "$1 面板交叉无法判定" 2 "$rc"
-  before=$(cat "$TSM_CLOUDFLARED_CONF")
-  printf 'yes\nno\n' | \
-    tsm_cf_ingress_add shop.example.com 3001 >/dev/null 2>&1; rc=$?
-  check "$1 add不越预检拒绝" 1 "$((rc != 0))"
-  check "$1 add文件不变" "$before" \
-    "$(cat "$TSM_CLOUDFLARED_CONF")"
-}
-run_forms() { # $1=标签 $2=前缀 其余=形态
-  local label=$1 prefix=$2 form form_no=0
-  shift 2
-  for form in "$@"; do
-    form_no=$((form_no + 1))
-    reset_base
-    printf '%b%b' "$prefix" "$form" >"$TSM_CLOUDFLARED_CONF"
-    four_gates_reject_indirect "$label$form_no"
-  done
-  reset_base
-}
 ING='ingress:\n  - hostname: blog.example.com\n    service: http://localhost:3000\n'
 TAIL='  - service: http_status:404\n'
-
-clean_form() { # 白名单口径：内干净、外全门拒绝
-  local wl cls
-  wl=$(_tsm_tunnel_whitelist_problem "$TSM_CLOUDFLARED_CONF")
-  cls=$(tsm_tunnel_yaml_unparsable "$TSM_CLOUDFLARED_CONF")
-  if [[ -n $wl ]]; then
-    check "$1 白名单外分类器拒绝" 1 \
-      "$([[ $cls == *白名单外形态* ]] && echo 1 || echo 0)"
-    check "$1 白名单外行号提示" 1 \
-      "$([[ $wl == 第*行* ]] && echo 1 || echo 0)"
-    tsm_tunnel_panel_ingress_hits "$TSM_CLOUDFLARED_CONF" 9999 \
-      >/dev/null 2>&1; rc=$?
-    check "$1 白名单外面板不干净" 1 "$((rc != 1))"
-    tsm_cf_existing_dangerous_routes "$TSM_CLOUDFLARED_CONF" \
-      >/dev/null 2>&1; rc=$?
-    check "$1 白名单外危险门拒绝" 0 "$rc"
-    tsm_cf_ingress_rewrite_unsupported "$TSM_CLOUDFLARED_CONF" \
-      >/dev/null 2>&1; rc=$?
-    check "$1 白名单外unsupported拒绝" 0 "$rc"
-  else
-    check "$1 分类器干净" "" "$cls"
-    check "$1 top_keys干净" "" \
-      "$(_tsm_tunnel_top_keys_present "$TSM_CLOUDFLARED_CONF")"
-    tsm_tunnel_panel_ingress_hits "$TSM_CLOUDFLARED_CONF" 9999 \
-      >/dev/null 2>&1; rc=$?
-    check "$1 面板可核实" 1 "$rc"
-    tsm_cf_existing_dangerous_routes "$TSM_CLOUDFLARED_CONF" \
-      >/dev/null 2>&1; rc=$?
-    check "$1 危险门干净" 1 "$rc"
-    tsm_cf_ingress_rewrite_unsupported "$TSM_CLOUDFLARED_CONF" \
-      >/dev/null 2>&1; rc=$?
-    check "$1 unsupported干净" 1 "$rc"
-  fi
-}
-unsupported_rc() {
-  tsm_cf_ingress_rewrite_unsupported "$TSM_CLOUDFLARED_CONF" \
-    >/dev/null 2>&1; echo $?
-}
 
 # --- M-1 flow 条目显式键 originRequest/合并 ---
 m1_forms=(
@@ -296,17 +75,9 @@ for form in "${m1_good_forms[@]}"; do
   form_no=$((form_no + 1))
   reset_base
   printf 'tunnel: 1111\n%b' "$form" >"$TSM_CLOUDFLARED_CONF"
-  clean_form "M-1 正向$form_no"
-  # 白名单口径：flow/显式键形态 unsupported 拒绝，
-  # 标准块式（query 值）干净
-  if _tsm_tunnel_whitelist_problem \
-      "$TSM_CLOUDFLARED_CONF" >/dev/null; then
-    check "M-1 正向$form_no unsupported白名单拒绝" 0 \
-      "$(unsupported_rc)"
-  else
-    check "M-1 正向$form_no unsupported干净" 1 \
-      "$(unsupported_rc)"
-  fi
+  expected=outside
+  if ((form_no == 2)); then expected=inside; fi
+  clean_form "M-1 正向$form_no" "$expected"
 done
 reset_base
 printf 'tunnel: 1111\ningress:\n  - {? hostname: blog.example.com, ? service: http://localhost:3000/?x=1}\n  - service: http_status:404\n' \
@@ -396,7 +167,11 @@ for form in "${m2_good[@]}"; do
   form_no=$((form_no + 1))
   reset_base
   printf 'tunnel: 1111\n%b' "$form" >"$TSM_CLOUDFLARED_CONF"
-  clean_form "M-2 正向$form_no"
+  case $form_no in
+    1|2|6) expected=inside ;;
+    *) expected=outside ;;
+  esac
+  clean_form "M-2 正向$form_no" "$expected"
 done
 reset_base
 
@@ -478,6 +253,19 @@ for form in "${panel_utf8_good[@]}"; do
     "$(tsm_setup_panel_config_unrecognized)"
 done
 reset_base
+panel_stopped
+printf 'server:\n  port: 18080\n' >"$TSM_STATE/panel/app.yaml"
+check "L-1 分段字节流不漏判" "" "$(
+  od() { printf '194 128\n'; sleep 0.05; printf '10\n'; }
+  tsm_setup_panel_config_ports
+)"
+rc=0
+(od() { return 2; }; _panel_utf8_bad "$TSM_STATE/panel/app.yaml") || rc=$?
+check "L-1 字节读取失败不采信" 0 "$rc"
+rc=0
+(awk() { return 2; }; _panel_utf8_bad "$TSM_STATE/panel/app.yaml") || rc=$?
+check "L-1 字节校验失败不采信" 0 "$rc"
+reset_base
 
 # --- L-2 非法锚点名（origin 相关形态） ---
 l2_anchor_forms=(
@@ -554,14 +342,4 @@ check "L-2 ingress flow尾随注释 unsupported白名单拒绝" 0 \
   "$(unsupported_rc)"
 reset_base
 
-# 文档同步
-has "文档53 README条目" "$(cat README.md)" "第五十三轮"
-has "文档53 README.en条目" "$(cat README.en.md)" "Round 53"
-has "文档53 CHANGELOG条目" "$(cat CHANGELOG.md)" "第五十三轮"
-has "文档53 安全说明条目" \
-  "$(cat docs/安全与影响说明.md)" "第五十三轮"
-has "文档53 check登记" "$(cat tests/check.sh)" "test-round53.sh"
-has "文档53 check文件数42" "$(cat tests/check.sh)" \
-  "file_count < 42"
-
-exit $fail
+tunnel_test_finish

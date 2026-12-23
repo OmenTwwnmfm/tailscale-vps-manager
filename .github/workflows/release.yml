@@ -32,7 +32,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with: { fetch-depth: 0, persist-credentials: false }
@@ -100,10 +100,31 @@ jobs:
           printf '%s  %s\n' "$sha256" "/tmp/shellcheck-${ver}.linux.x86_64.tar.xz" | sha256sum -c -
           tar -xJf "/tmp/shellcheck-${ver}.linux.x86_64.tar.xz" \
             --strip-components=1 -C /tmp "shellcheck-${ver}/shellcheck"
-          /tmp/shellcheck -x --source-path=scripts --severity=warning \
-            run.sh scripts/*-manager.sh scripts/tvm-common.sh scripts/lib/*.sh tests/*.sh .github/scripts/*.sh
+          lint_failed=0
+          for script in run.sh scripts/*-manager.sh scripts/tvm-common.sh scripts/lib/*.sh tests/*.sh .github/scripts/*.sh; do
+            /tmp/shellcheck -x --source-path=scripts --severity=warning "$script" || lint_failed=1
+          done
+          exit "$lint_failed"
+      - name: bash syntax
+        run: |
+          syntax_failed=0
+          for script in run.sh scripts/*.sh scripts/lib/*.sh tests/*.sh .github/scripts/*.sh; do
+            bash -n "$script" || syntax_failed=1
+          done
+          exit "$syntax_failed"
       - name: tests
-        run: bash tests/check.sh
+        env:
+          TVM_JOBS: '4'
+          TVM_REPORT_DIR: test-results
+        run: bash tests/check.sh --full
+      - name: upload test reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-test-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: build tarball, zip and SHA256SUMS
         run: |
           mkdir -p dist

@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint-test:
     # 固定 runner 版本不用 latest，避免镜像滚动导致工具版本漂移、
@@ -19,7 +23,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
-    # 测试套件现有 43 个文件，完整执行可能超过 40 分钟，
+    # 完整回归可能超过 40 分钟，
     # runner 还含 checkout/ShellCheck 下载，设 90
     # 避免慢 runner 误杀（第二十九轮中危 8）。
     timeout-minutes: 90
@@ -97,8 +101,11 @@ jobs:
           tar -xJf "/tmp/shellcheck-${ver}.linux.x86_64.tar.xz" \
             --strip-components=1 -C /tmp "shellcheck-${ver}/shellcheck"
           /tmp/shellcheck --version
-          /tmp/shellcheck -x --source-path=scripts --severity=warning \
-            run.sh scripts/*-manager.sh scripts/tvm-common.sh scripts/lib/*.sh tests/*.sh .github/scripts/*.sh
+          lint_failed=0
+          for script in run.sh scripts/*-manager.sh scripts/tvm-common.sh scripts/lib/*.sh tests/*.sh .github/scripts/*.sh; do
+            /tmp/shellcheck -x --source-path=scripts --severity=warning "$script" || lint_failed=1
+          done
+          exit "$lint_failed"
       - name: bash syntax
         run: |
           syntax_failed=0
@@ -107,4 +114,15 @@ jobs:
           done
           exit "$syntax_failed"
       - name: tests
-        run: bash tests/check.sh
+        env:
+          TVM_JOBS: '4'
+          TVM_REPORT_DIR: test-results
+        run: bash tests/check.sh --full
+      - name: upload test reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results-${{ matrix.os }}
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7

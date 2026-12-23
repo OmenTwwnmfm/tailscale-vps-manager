@@ -333,14 +333,14 @@ _tsm_fw_hold_line() { # ipt 父链 hold链 额外规则(逆序,|分隔,可空)
   # 后才插首位跳转；flush/建链任一步失败都不插跳转，坏 hold
   # 保持不可达。最后删重复跳转只留首位一条。
   rendered=$(printf 'if [ "$(%s -w 5 -S %s 2>/dev/null | awk %s)" = "-j %s" ] && [ "$(%s -w 5 -S %s 2>/dev/null | grep -c %s || true)" = 1 ] && %s -w 5 -S %s >/dev/null 2>&1 && ! %s -w 5 -S %s 2>/dev/null | grep -qvE %s && [ "$(%s -w 5 -S %s 2>/dev/null | tail -n 1)" = "-A %s -j DROP" ] && [ "$(%s -w 5 -S %s 2>/dev/null | grep -c %s || true)" = 1 ] && %s -w 5 -S %s 2>/dev/null | grep -qx -- %s; then :; else { %s -w 5 -N %s 2>/dev/null || %s -w 5 -S %s >/dev/null 2>&1; } && _tsm_head=$(%s -w 5 -S %s 2>/dev/null | awk %s) && %s -w 5 -F %s && %s -w 5 -A %s -j DROP%s && %s -w 5 -I %s 1 -i tailscale0 -j ACCEPT && %s -w 5 -I %s 1 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT && %s -w 5 -I %s 1 -i lo -j ACCEPT && { [ "$_tsm_head" = "-j %s" ] || %s -w 5 -I %s 1 -j %s; } && _tsm_n=$(%s -w 5 -S %s 2>/dev/null | grep -c %s || true) && while [ "$_tsm_n" -gt 1 ]; do _tsm_pos=$(%s -w 5 -S %s 2>/dev/null | awk %s); %s -w 5 -D %s "$_tsm_pos" || return 1; _tsm_n=$((_tsm_n - 1)); done; fi\n' \
-    "$ipt" "$parent" "'\$1==\"-A\"&&\$2==\"$parent\"{print \$3\" \"\$4; exit}'" "$chain" \
+    "$ipt" "$parent" "'!found&&\$1==\"-A\"&&\$2==\"$parent\"{print \$3\" \"\$4; found=1}'" "$chain" \
     "$ipt" "$parent" "'^-A $parent -j $chain\$'" \
     "$ipt" "$chain" "$ipt" "$chain" "'$whitelist'" \
     "$ipt" "$chain" "$chain" \
     "$ipt" "$chain" "'^-A $chain -j DROP\$'" \
     "$ipt" "$chain" "'-A $chain -i tailscale0 -j ACCEPT'" \
     "$ipt" "$chain" "$ipt" "$chain" \
-    "$ipt" "$parent" "'\$1==\"-A\"&&\$2==\"$parent\"{print \$3\" \"\$4; exit}'" \
+    "$ipt" "$parent" "'!found&&\$1==\"-A\"&&\$2==\"$parent\"{print \$3\" \"\$4; found=1}'" \
     "$ipt" "$chain" \
     "$ipt" "$chain" "$insert_cmds" \
     "$ipt" "$chain" "$ipt" "$chain" "$ipt" "$chain" \

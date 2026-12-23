@@ -344,7 +344,7 @@ check "无关链规则不误报" 0 "$rc"
 # --- M6 防火墙二进制缺失不 fail-open ---
 TSM_FW_BACKEND=iptables
 tsm_have() { case $1 in iptables|ip6tables) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
-rc=0; tsm_audit_fw_report >/dev/null 2>&1 || rc=$?
+rc=0; _TSM_AUDIT_SECONDARY=1 tsm_audit_fw_report >/dev/null 2>&1 || rc=$?
 check "M6 iptables 双缺失无法判定" 1 "$rc"
 tsm_have() { case $1 in ip6tables) return 1 ;; *) command -v "$1" >/dev/null 2>&1 ;; esac; }
 tsm_ipv6_enabled() { return 0; }
@@ -1005,6 +1005,7 @@ check "第九轮 坏 hold flush 失败整行失败" 1 "$([[ $rc -ne 0 ]] && echo
 check "第九轮 坏 hold flush 失败跳转未激活" \
   "-A INPUT -p tcp --dport 22 -j ACCEPT" \
   "$(head -1 "$FAKE_IPT_STATE/INPUT.rules")"
+awk 'BEGIN { for (rule=0; rule<8192; rule++) print "-A INPUT -p tcp --dport 443 -j ACCEPT" }' >>"$FAKE_IPT_STATE/INPUT.rules"
 rc=0; PATH="$TSM_STATE/bin2:$saved_path" \
   _run_hold_line "$hold_first_line" || rc=$?
 check "第九轮 坏 hold 重建成功 rc" 0 "$rc"

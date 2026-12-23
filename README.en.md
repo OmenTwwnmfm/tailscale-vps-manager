@@ -10,7 +10,9 @@ Zero-public-port manager for a VPS: the management plane (SSH + 1Panel dashboard
 
 The image shows **demo state**, not a real-server screenshot. It is generated from the real menu renderer, `VERSION` and the runtime version label, without reading server configuration or changing firewall rules. After menu/version changes, run `python3 tools/generate-menu-preview.py`; `python3 -B tools/generate-menu-preview.py --check` and the tests detect stale previews.
 
-Same language as the sibling vbm/vhm projects: boxed sections, a persistent status line, the next step marked, read-only actions separated from changes, two-digit numbering (one- and two-digit input equivalent). Sections: `01 · View (read-only)` [01]–[07], `02 · Full setup wizard` [08] one-click full setup / [09] Tailscale install, login & configure / [10] bind SSH to the tailnet / [11] bind 1Panel to the tailnet / [12] Cloudflare Tunnel install & configure / [13] public-app ingress, `03 · Lock-down flow (changes firewall)` [14] lock / [15] confirm / [16] unlock, `04 · Maintenance` [17] repair / [18] uninstall, [00] exit. Single items enter their step independently; [08] runs the whole chain. The status line follows the guard state (pending shows the rollback countdown and points to [15]; confirmed shows the backend; a corrupt state says so instead of guessing). Subcommands (`status`/`audit`/`lock`/`confirm`/`unlock`/`repair`/`uninstall`, …) are unchanged.
+Same language as the sibling vbm/vhm projects: boxed sections, a persistent status line, read-only actions separated from changes, two-digit numbering (one- and two-digit input equivalent). In an interactive terminal, the main menu and action pages clear and redraw instead of appending menus; action results remain visible until Enter returns to the main menu or `0` exits. Piped input or redirected output does not clear or pause. There is no suggested “next step” arrow: an unlocked server does not necessarily need setup again. Sections: `01 · View (read-only)` [01]–[07], `02 · Full setup wizard` [08] one-click full setup / [09] Tailscale install, login & configure / [10] bind SSH to the tailnet / [11] bind 1Panel to the tailnet / [12] Cloudflare Tunnel install & configure / [13] public-app ingress, `03 · Lock-down flow (changes firewall)` [14] lock / [15] confirm / [16] unlock, `04 · Maintenance` [17] repair / [18] uninstall, [00] exit. Single items enter their step independently; [08] runs the whole chain. The status line follows the guard state (pending shows the rollback countdown and points to [15]; confirmed shows the backend; a corrupt state says so instead of guessing). Subcommands (`status`/`audit`/`lock`/`confirm`/`unlock`/`repair`/`uninstall`, …) are unchanged.
+
+The Chinese quick-start command now installs the full dependency set, preserves locally modified configuration with `UCF_FORCE_CONFFOLD=1` and `Dpkg::Options::="--force-confold"`, stops subsequent installation commands on failure, and opens the menu when successful. Package binaries can still be updated; review and merge necessary changes from new default configurations later. Other prompts are not automatically answered. An existing installation directory must be updated, not deleted and cloned over.
 
 ## How it works
 
@@ -28,6 +30,10 @@ Locking switches the firewall (iptables or nftables, including Docker published-
 
 From a fresh Ubuntu/Debian VPS to zero public inbound ports: (0) verify the provider rescue console/VNC opens — your back door; (1) install the Tailscale app on your phone/computer and sign in; (2) install tvm on the server (`git clone` to `/opt/tailscale-vps-manager`, `sudo bash ./run.sh help`); (3) run the one-shot wizard `sudo tvm setup all` and press Enter through recommended defaults (only dangerous confirmations need typing `yes`; `s` skips optional steps; only typing `0` exits/returns, errors stay on the current step for retry, progress is saved and resumable); after locking, open a **new** SSH connection over the tailnet and run `sudo --preserve-env=SSH_CONNECTION tvm confirm` (otherwise it auto-rolls back); (4) verify with `sudo tvm audit` plus an external port scan. FAQ: expired auth link → retry with `r` on the same step; locked out → wait for rollback or rescue-console `sudo tvm unlock`; confirm rejected → it must be a connection created after locking; panel unreachable → use the tailnet address; wizard interrupted → re-run `sudo tvm setup all`. Full details in the Chinese README (authoritative).
 
+### Tailscale exit nodes
+
+TVM does not enable exit-node routing. Use a separate VPS for [Tailscale internet egress](https://tailscale.com/kb/1103/exit-nodes) if possible. A nonempty `TSM_TAILNET_PORTS` allowlist applies to both INPUT and FORWARD. Allowing only SSH and panel ports blocks ordinary web and UDP traffic. Keep the management allowlist in place. See the [setup and rollback guide (Chinese)](docs/出口节点.md).
+
 ## Maintainer signing public key
 
 TVM uses a dedicated Ed25519 SSH signing key, separate from VBM and VHM. Public key: [maintainer-signing.pub](docs/maintainer-signing.pub). Fingerprint:
@@ -36,7 +42,7 @@ TVM uses a dedicated Ed25519 SSH signing key, separate from VBM and VHM. Public 
 SHA256:SsXM5w5ceggTS2jIItprVFrhQS1RmnO5L0xzSlDmoc8
 ```
 
-Before installing the trusted key, compare the fingerprint character-for-character with the [maintainer profile's TVM key](https://github.com/OmenTwwnmfm#tvm-maintainer-signing-key). See the [signing guide](docs/维护者签名.md) for verification and readiness status. Publishing the public key does not mean it is registered as a GitHub Signing Key, a release is published, or signed self-updates are enabled. Upgrades remain manual.
+Before installing the trusted key, compare the fingerprint character-for-character with the [maintainer profile's TVM key](https://github.com/OmenTwwnmfm#tvm-maintainer-signing-key). See the [signing guide](docs/维护者签名.md) for verification and readiness status. The GitHub Signing Key matches the public key in this repository. Signed self-updates are not yet enabled. Upgrades remain manual.
 
 ## Setup wizard (round 40)
 
@@ -262,7 +268,7 @@ Run everything with `sudo` (read-only commands work without it, but listener pro
 
 ## Upgrade
 
-Signed self-update is not enabled yet (the maintainer public key is recorded, but the cutover is unset and the update execution flow is not implemented; `tvm update` only reports status), so upgrades are manual. Verify the tag signature *before* checkout — unverified code must not land on disk as the running version:
+Signed self-update is not enabled yet (the maintainer public key and signing cutover are recorded, but the update execution flow is not implemented; `tvm update` only reports status), so upgrades are manual. Verify the tag signature *before* checkout — unverified code must not land on disk as the running version:
 
 ```bash
 # 1. Check current state first: never overwrite the scripts while
@@ -323,7 +329,7 @@ sudo tvm update    # reports signed-update status (explicit when not enabled)
 
 ## Verification status — what is NOT yet verified
 
-Verified (as of 2026-12-13): on two Ubuntu 26.10 test machines, the full Linux regression suite (7 test files at the time, 3228 assertions each, 0 failures; the tree has since grown to 26 test files, local counts in CHANGELOG, not yet re-run on both machines, and the new CI gates have not yet run on GitHub) and 44 isolated-namespace integration checks per machine (real iptables/nftables snapshot/apply/restore, preserving other tools' rules, manual bootcheck re-apply, expired-pending rollback, nohup timed rollback; host firewall unchanged). That is isolated integration testing, **not** a production lock-down acceptance run.
+Verified (as of 2026-12-13): on two Ubuntu 26.10 test machines, the full Linux regression suite (7 test files at the time, 3228 assertions each, 0 failures; these results apply only to that revision) and 44 isolated-namespace integration checks per machine (real iptables/nftables snapshot/apply/restore, preserving other tools' rules, manual bootcheck re-apply, expired-pending rollback, nohup timed rollback; host firewall unchanged). That is isolated integration testing, **not** a production lock-down acceptance run.
 
 Not yet verified on real machines — do not treat these as proven:
 
@@ -334,7 +340,7 @@ Not yet verified on real machines — do not treat these as proven:
 - rule persistence across a Docker restart (DOCKER-USER/forward locking not overwritten by Docker reordering);
 - external port scan confirming zero public exposure;
 - real cloudflared tunnel state and ingress routing;
-- signed self-update (maintainer public key recorded, but cutover and update execution are not ready; `tvm update` only reports status);
+- signed self-update (maintainer public key and signing cutover recorded, but update execution is not implemented; `tvm update` only reports status);
 - poison handling is exit A: if systemd configuration is poisoned, `confirm` is rejected and the lock only trial-runs until the window expires and rolls back; clear the poisoning and lock again to make it stick.
 
 Other distributions/versions are not individually verified; CI runs ShellCheck and the test suite on ubuntu-22.04 and ubuntu-24.04, which is not a substitute for real-machine lock verification. First lock: use a machine with a rescue console, follow the migration order in the Chinese README, and verify with an external port scan.

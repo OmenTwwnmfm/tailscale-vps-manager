@@ -17,7 +17,7 @@ class MenuPreviewTests(unittest.TestCase):
         menu = "\n".join(GENERATOR["menu_lines"](SOURCE, COMMON_SOURCE, VERSION))
         for action in range(19):
             self.assertIn(f"[{action:02d}] ", menu)
-        self.assertIn("← 下一步", menu)
+        self.assertNotIn("下一步", menu)
         self.assertIn(GENERATOR["DEMO_STATUS"][0], menu)
 
     def test_menu_edit_changes_preview(self):

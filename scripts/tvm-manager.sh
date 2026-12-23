@@ -596,46 +596,65 @@ tsm_status_all() {
   return $rc
 }
 
-# 菜单状态行（第三十八轮风格对齐 vbm/vhm：状态常驻
-# 顶部、下一步可见）。只读 guard 状态文件，不触发
-# 修复/回滚副作用；判定失败明说无法判定，不猜未锁。
-# 输出：第一行状态文案，第二行下一步编号（无则空）。
+tsm_menu_page() {
+  if [[ -t 0 && -t 1 ]]; then
+    printf '\033[2J\033[H'
+  fi
+  return 0
+}
+
+tsm_menu_wait() {
+  local answer
+  if [[ -t 0 && -t 1 ]]; then
+    while :; do
+      printf '\n按回车返回主菜单（输入 0 退出）：'
+      IFS= read -r answer || return 1
+      case $answer in
+        '') return 0 ;;
+        0|00) return 1 ;;
+        *) printf '[提示] 请按回车返回主菜单，或输入 0 退出。\n' ;;
+      esac
+    done
+  fi
+  return 0
+}
+
 tsm_menu_status() {
   local status backend deadline now remain
   status=$(tsm_guard_status 2>/dev/null) || status=unknown
   case $status in
     none|unlocked|rolled-back)
-      printf '状态：未锁网 · 公网入站未被本项目锁定\n08\n' ;;
+      printf '状态：未锁网 · 公网入站未被本项目锁定\n' ;;
     pending)
       deadline=$(tsm_guard_read deadline_epoch 2>/dev/null) || deadline=""
       now=$(date +%s)
       if [[ $deadline =~ ^[0-9]+$ ]] && ((deadline > now)); then
         remain=$((deadline - now))
-        printf '状态：锁网待确认 · 剩余 %d:%02d:%02d 自动回滚 · 选 [15] 确认\n15\n' \
+        printf '状态：锁网待确认 · 剩余 %d:%02d:%02d 自动回滚 · 选 [15] 确认\n' \
           $((remain / 3600)) $(((remain % 3600) / 60)) $((remain % 60))
       else
-        printf '状态：锁网待确认 · 确认窗口已过期，等待回滚（菜单不自行回滚）\n15\n'
+        printf '状态：锁网待确认 · 确认窗口已过期，等待回滚（菜单不自行回滚）\n'
       fi ;;
     confirmed)
       backend=$(tsm_guard_read backend 2>/dev/null) || backend=""
       tsm_guard_backend_valid "$backend" || backend=未知后端
-      printf '状态：已锁定（confirmed）· 后端 %s · 公网入站仅 tailnet\n\n' "$backend" ;;
+      printf '状态：已锁定（confirmed）· 后端 %s · 公网入站仅 tailnet\n' "$backend" ;;
     rollback-failed)
-      printf '状态：回滚失败 · 请选 [02] 审计核查后 [16] 解锁或经救援控制台处理\n02\n' ;;
+      printf '状态：回滚失败 · 请选 [02] 审计核查后 [16] 解锁或经救援控制台处理\n' ;;
     *)
-      printf '状态：无法判定（guard 状态未知/损坏）· 请选 [02] 审计\n02\n' ;;
+      printf '状态：无法判定（guard 状态未知/损坏）· 请选 [02] 审计\n' ;;
   esac
 }
 
 # 菜单渲染（第三十八轮）：与 vbm/vhm 同语言——框线
 # 分区、两位数编号、只读与变更分离。python3 为本
 # 项目硬依赖；缺失时降级纯文本，不挡只读菜单。
-tsm_menu_render() { # 状态行 下一步编号
-  local status_line=$1 next=$2
+tsm_menu_render() {
+  local status_line=$1
   if command -v python3 >/dev/null 2>&1; then
-    tsm_python3 - "$TSM_VERSION_LABEL" "$status_line" "$next" <<'PYMENU'
+    tsm_python3 - "$TSM_VERSION_LABEL" "$status_line" <<'PYMENU'
 import sys, unicodedata
-version, status, nxt = sys.argv[1:4]
+version, status = sys.argv[1:3]
 W = 70
 def width(s):
     return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in ("F","W") else 1 for c in s)
@@ -661,8 +680,7 @@ sections=[
 for title,items in sections:
     row(title)
     for num,label in items:
-        mark="  ← 下一步" if num.strip("[]")==nxt else ""
-        row(f"    {num} {label}{mark}")
+        row(f"    {num} {label}")
     sep()
 row("[00] 退出")
 print("╰"+"─"*W+"╯")
@@ -678,15 +696,14 @@ PYMENU
 }
 
 tsm_menu() {
-  local choice last_rc=0 part=0 status_out status_line next
+  local choice last_rc=0 part=0
   while :; do
-    status_out=$(tsm_menu_status)
-    status_line=${status_out%%$'\n'*}
-    next=${status_out##*$'\n'}
-    [[ $next == "$status_line" ]] && next=""
-    tsm_menu_render "$status_line" "$next"
+    tsm_menu_page
+    tsm_menu_render "$(tsm_menu_status)"
     printf '请选择：'
     IFS= read -r choice || return $last_rc
+    case $choice in 0|00) return $last_rc ;; esac
+    tsm_menu_page
     # 菜单动作失败退出码不吞：退出菜单时返回最后一个动作的 rc
     # 编号与 vbm/vhm 一致接受一位/两位数（1 与 01 等价）。
     case $choice in
@@ -714,13 +731,13 @@ tsm_menu() {
       16) last_rc=0; tsm_unlock || last_rc=$? ;;
       17) last_rc=0; tsm_repair || last_rc=$? ;;
       18) last_rc=0; tsm_uninstall || last_rc=$? ;;
-      0|00) return $last_rc ;;
       '') printf '[提示] 还在主菜单：输入编号选择功能，输入 0 退出。\n' ;;
       *) last_rc=64; printf '[警告] 无效选择：%s（请输入 01-18，输入 0 退出；还在主菜单，可重新输入）\n' "$(tsm_strip_ctrl "$choice")" ;;
     esac
     # 每轮迭代后确保单实例锁已释放：菜单进程不永久持锁，
     # 新连接 confirm 不被菜单挡住（审计 H2）。
     while ((TSM_LOCK_DEPTH > 0)); do tsm_lock_release; done
+    tsm_menu_wait || return $last_rc
   done
 }
 

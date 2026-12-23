@@ -1104,6 +1104,9 @@ tsm_cmd() { # tsm_cmd 命令名 参数...
   while IFS= read -r line; do
     assignments+=("$line")
   done < <(_tsm_cmd_env_assignments "$name")
+  if [[ $name == systemctl && ${1:-} == list-timers ]]; then
+    assignments+=(TZ=UTC)
+  fi
   "$env_bin" -i "${assignments[@]}" "$path" "$@"
 }
 

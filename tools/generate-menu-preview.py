@@ -11,7 +11,7 @@ import unicodedata
 
 ROOT = Path(__file__).resolve().parents[1]
 PREVIEW = ROOT / "docs" / "menu-preview.svg"
-DEMO_STATUS = ("状态：未锁网 · 公网入站未被本项目锁定", "08")
+DEMO_STATUS = ("状态：未锁网 · 公网入站未被本项目锁定",)
 CELL = 11
 LINE = 31
 MARGIN = 28

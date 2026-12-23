@@ -14,8 +14,9 @@
 
 ## 验证
 
-- 测试：`bash tests/check.sh` 结果（通过/失败/跳过数与环境；未跑请说明原因）
+- 测试：`bash tests/check.sh --full` 结果（通过/失败/跳过数与环境；未跑请说明原因）
 - ShellCheck：全量 / 分块（注明）/ 未跑（说明原因）
+- 并发数、总耗时与慢项：可使用 `TVM_REPORT_DIR=test-results bash tests/check.sh --full`，附脱敏报告或 Actions Summary
 
 ## 安全自检（改 scripts/ 时必填）
 

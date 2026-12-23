@@ -13,6 +13,8 @@ export TSM_GUARD_STATE=$TSM_STATE/guard.state
 export TSM_FW_SNAPSHOT=$TSM_STATE/firewall.snapshot
 export TSM_LOG=$TSM_STATE/manager.log
 export TSM_LOCK=$TSM_STATE/manager.lock
+export TSM_SETUP_PANEL_PATHS=$TSM_STATE/no-panel
+export TSM_SETUP_PANEL_CONF_FILES=$TSM_STATE/no-panel.yaml
 export TSM_SETUP_POLL_TRIES=5 TSM_SETUP_POLL_INTERVAL=0
 mkdir -p "$TSM_STATE/bin" "$TSM_STATE/ts" "$TSM_STATE/cf" \
   "$TSM_STATE/ssh/sshd_config.d" "$TSM_STATE/ssh/ssh.socket.d" \

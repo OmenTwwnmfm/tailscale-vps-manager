@@ -10276,7 +10276,7 @@ _tsm_guard_timer_alive() {
       now=$(date +%s)
       tsm_guard_deadline_check "$deadline" "$now" ||
         return 1
-      units=$(tsm_timeout 10 tsm_cmd systemctl list-timers \
+      units=$(TZ=UTC tsm_timeout 10 tsm_cmd systemctl list-timers \
         'tsm-guard-rollback-window*.timer' --no-legend \
         --no-pager 2>/dev/null) || return 1
       # 只认自有武装形态 timer（第二十二轮 6）：异名

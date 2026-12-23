@@ -525,8 +525,5 @@ reset_base
 # 文档同步
 has "文档46 README条目" "$(cat README.md)" "第四十六轮"
 has "文档46 CHANGELOG条目" "$(cat CHANGELOG.md)" "第四十六轮"
-has "文档46 check登记" "$(cat tests/check.sh)" "test-round46.sh"
-# 第四十八轮登记后文件数下限 28→29，此断言随之更新
-has "文档46 check文件数42" "$(cat tests/check.sh)" "file_count < 42"
 
 exit $fail

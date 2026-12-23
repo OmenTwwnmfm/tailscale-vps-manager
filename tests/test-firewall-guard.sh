@@ -409,7 +409,7 @@ SSH_CONNECTION="100.101.102.103 50000 100.101.102.104 22" tsm_confirm >/dev/null
 check "完整流程 confirm" "confirmed" "$(tsm_guard_read status)"
 
 # --- kill PID cmdline 校验：无关进程不被误杀 ---
-sleep 5 &
+sleep 60 &
 innocent=$!
 tsm_guard_write_state iptables "$future" "$innocent" pending "nohup"
 SSH_CONNECTION="100.101.102.103 50000 100.101.102.104 22" tsm_confirm >/dev/null
@@ -1408,7 +1408,7 @@ check "M9 TSM_LOCK=authorized_keys 拒绝" 1 "$rc"
 
 # --- 第七轮低危：stop_timer 捕获值、状态 BOM/空值/backend 大小写 ---
 for manager in tvm-manager.sh tsm-manager.sh; do
-  bash -c 'exec -a "$1 _guard-rollback" sleep 5' _ "$manager" &
+  bash -c 'exec -a "$1 _guard-rollback" sleep 60' _ "$manager" &
   timer_victim=$!
   tsm_guard_stop_timer nohup "$timer_victim"
   sleep 0.2
@@ -2368,18 +2368,21 @@ r12_dangerous=(
 )
 for entry in "${r12_dangerous[@]}"; do
   r12_section=${entry%%|*} r12_line=${entry#*|}
-  if [[ $r12_section == Timer ]]; then
-    mkdir -p "$TSM_STATE/systemd/timer.d"
-    printf '[%s]\n%s\n' "$r12_section" "$r12_line" \
-      >"$TSM_STATE/systemd/timer.d/global.conf"
-  else
-    mkdir -p "$TSM_STATE/systemd/service.d"
-    printf '[%s]\n%s\n' "$r12_section" "$r12_line" \
-      >"$TSM_STATE/systemd/service.d/global.conf"
-  fi
+  printf '[%s]\n%s\n' "$r12_section" "$r12_line" >"$TSM_STATE/r12-dangerous.conf"
+  rc=0; _tsm_guard_type_dropin_dangerous "$TSM_STATE/r12-dangerous.conf" || rc=$?
+  check "第十二轮3 类型 drop-in 危险键 $r12_line 判危险" 0 "$rc"
+done
+rm -f "$TSM_STATE/r12-dangerous.conf"
+for entry in 'Unit|Wants=evil.service' 'Service|KillMode=process' 'Timer|OnCalendar=daily'; do
+  r12_section=${entry%%|*} r12_line=${entry#*|}
+  r12_kind=service
+  [[ $r12_section == Timer ]] && r12_kind=timer
+  mkdir -p "$TSM_STATE/systemd/$r12_kind.d"
+  printf '[%s]\n%s\n' "$r12_section" "$r12_line" \
+    >"$TSM_STATE/systemd/$r12_kind.d/global.conf"
   rc=0; tsm_guard_boot_units_ok || rc=$?
-  check "第十二轮3 类型 drop-in 危险键 $r12_line 判不就位" 1 "$rc"
-  rm -rf "$TSM_STATE/systemd/service.d" "$TSM_STATE/systemd/timer.d"
+  check "第十二轮3 类型 drop-in $r12_section 代表完整扫描拒绝" 1 "$rc"
+  rm -rf "$TSM_STATE/systemd/$r12_kind.d"
 done
 # 中危 3：安全值不误报（值感知）
 mkdir -p "$TSM_STATE/systemd/service.d" "$TSM_STATE/systemd/timer.d"
@@ -2936,7 +2939,7 @@ out_text=$(
 ) || rc=$?
 check "第十三轮低危 session scope nohup 武装" "nohup" "${out_text%% *}"
 kill "${out_text##* }" 2>/dev/null || true
-sleep 5 &
+sleep 60 &
 r13_sleep_pid=$!
 rc=0; _tsm_guard_wait_bounded "$r13_sleep_pid" 2 || rc=$?
 check "第十三轮低危 wait 有界超时返回 124" 124 "$rc"
@@ -3472,7 +3475,7 @@ echo "\$*" >>"$TSM_STATE/systemctl.log"
 case " \$* " in
   *" list-timers "*)
     printf 'NEXT LEFT LAST PASSED UNIT ACTIVATES\n'
-    printf '%s 9min left - - tsm-guard-rollback-window-1-2.timer tsm-guard-rollback-window-1-2.service\n' "\$(date -d @$r14_future '+%a %Y-%m-%d %H:%M:%S %Z')"
+    printf '%s 9min left - - tsm-guard-rollback-window-1-2.timer tsm-guard-rollback-window-1-2.service\n' "\$(date -u -d @$r14_future '+%a %Y-%m-%d %H:%M:%S UTC')"
     ;;
 esac
 exit 0
@@ -5997,7 +6000,7 @@ cat >"$TSM_STATE/bin/systemctl" <<EOF
 #!/usr/bin/env bash
 case " \$* " in
   *" list-timers "*)
-    printf '%s 9min left - - tsm-guard-rollback-window-1234567890-4242.timer tsm-guard-rollback-window-1234567890-4242.service\n' "\$(date -d @$r22_future '+%a %Y-%m-%d %H:%M:%S %Z')"
+    printf '%s 9min left - - tsm-guard-rollback-window-1234567890-4242.timer tsm-guard-rollback-window-1234567890-4242.service\n' "\$(date -u -d @$r22_future '+%a %Y-%m-%d %H:%M:%S UTC')"
     ;;
 esac
 exit 0
@@ -6025,7 +6028,7 @@ tsm_guard_write_state iptables 0 0 unlocked ""
 # PID 复用放过（审计 9/10 复现）。
 # 注：中间态 cmdline 不得含匹配串本身（$0 传参使顺序相反），
 # 否则首读即命中、样本测不到竞态。
-bash -c 'sleep 0.3; exec -a "$0 _guard-rollback" sleep 5' tvm-manager.sh &
+bash -c 'sleep 0.3; exec -a "$0 _guard-rollback" sleep 60' tvm-manager.sh &
 r23_victim=$!
 tsm_guard_stop_timer nohup "$r23_victim"
 sleep 0.2
@@ -6037,7 +6040,7 @@ fi
 wait "$r23_victim" 2>/dev/null || true
 check "第二十三轮1 stop_timer 中间态后真停" 0 "$alive"
 # 真 PID 复用：无关进程窗口耗尽仍不匹配，不许误杀。
-sleep 5 &
+sleep 60 &
 r23_reuse=$!
 tsm_guard_stop_timer nohup "$r23_reuse" 2>/dev/null
 if [[ -r /proc/$r23_reuse/stat ]] && [[ $(awk '{print $3}' "/proc/$r23_reuse/stat") != Z ]]; then
@@ -6341,12 +6344,19 @@ chmod 600 "$(_tsm_guard_baseline_path)"
 _tsm_guard_baseline_clear
 # 护栏：env 注册上限计数 overflow 置位
 _tsm_guard_env_registry_reset
-r24_i=0
-while ((r24_i < 16385)); do
-  _tsm_guard_env_registry_add env unitbody:x.service "V$r24_i" "v" L
-  r24_i=$((r24_i + 1))
+for ((registry_index = 0; registry_index < 16383; registry_index++)); do
+  registry_key=env$'\x1f'unitbody:x.service$'\x1f'V$registry_index
+  _TSM_GUARD_ENV_REGISTRY[$registry_key]=Lv
 done
+check "第二十四轮护栏 env注册临界夹具" 16383 "${#_TSM_GUARD_ENV_REGISTRY[@]}"
+_tsm_guard_env_registry_add env unitbody:x.service V16383 v L
+check "第二十四轮护栏 env注册上限最后一键保留" 16384 "${#_TSM_GUARD_ENV_REGISTRY[@]}"
+check "第二十四轮护栏 env注册达到上限未overflow" 0 "$_TSM_GUARD_ENV_REGISTRY_OVERFLOW"
+_tsm_guard_env_registry_add env unitbody:x.service V16384 v L
 check "第二十四轮护栏 env注册上限overflow" 1 "$_TSM_GUARD_ENV_REGISTRY_OVERFLOW"
+check "第二十四轮护栏 env注册溢出不追加" 16384 "${#_TSM_GUARD_ENV_REGISTRY[@]}"
+registry_key=env$'\x1f'unitbody:x.service$'\x1f'V16384
+check "第二十四轮护栏 env注册溢出键缺失" "" "${_TSM_GUARD_ENV_REGISTRY[$registry_key]+present}"
 _tsm_guard_env_registry_reset
 
 

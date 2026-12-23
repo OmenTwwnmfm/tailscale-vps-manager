@@ -44,6 +44,11 @@ echo "tailscale $*" >>"$TSM_STATE/calls.log"
 case "$1" in
   version) echo '1.86.0' ;;
   status)
+    if [[ -e $TSM_STATE/ts-int-wait-status &&
+          -e $TSM_STATE/ts-up-started ]]; then
+      : >"$TSM_STATE/ts-status-started"
+      sleep 2
+    fi
     if [[ -e $TSM_STATE/ts-offline ]]; then
       printf '{"BackendState":"NeedsLogin","Self":{"Online":false,"DNSName":"","TailscaleIPs":[],"KeyExpiry":"0001-01-01T00:00:00Z"}}\n'
     else
@@ -517,24 +522,56 @@ check "追加7 sshd中断已回滚drop-in" 0 \
   "$([[ -f $TSM_SETUP_SSHD_DROPIN ]] && echo 1 || echo 0)"
 has "追加7 sshd中断明说回滚" "$(cat "$TSM_STATE/sshd-int.out")" "回滚"
 : >"$TSM_STATE/ts-offline"
+: >"$TSM_STATE/ts-int-wait-status"
+rm -f "$TSM_STATE/ts-up-started"
 rm -rf "$TSM_STATE/tmpdir"; mkdir -p "$TSM_STATE/tmpdir"
-( printf 'yes\n'; sleep 5 ) | TMPDIR=$TSM_STATE/tmpdir \
-  TSM_SETUP_POLL_TRIES=100 TSM_SETUP_POLL_INTERVAL=1 timeout 15 \
-  bash scripts/tvm-manager.sh tailscale login \
-  >"$TSM_STATE/ts-int.out" 2>&1 &
-int_pid=$!
-for _i in $(seq 1 50); do
-  [[ -e $TSM_STATE/ts-up-started ]] && break
-  sleep 0.1
-done
-sleep 0.5
-kill -INT "$int_pid" 2>/dev/null
-wait "$int_pid"; rc=$?
+printf 'yes\n' >"$TSM_STATE/ts-int.in"
+TMPDIR=$TSM_STATE/tmpdir \
+  TSM_SETUP_POLL_TRIES=100 TSM_SETUP_POLL_INTERVAL=1 python3 - <<'PY'
+import os
+from pathlib import Path
+import signal
+import subprocess
+import time
+
+state = Path(os.environ["TSM_STATE"])
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+with (state / "ts-int.in").open("rb") as input_file, \
+     (state / "ts-int.out").open("wb") as output_file:
+    child = subprocess.Popen(
+        ["bash", "scripts/tvm-manager.sh", "tailscale", "login"],
+        stdin=input_file, stdout=output_file, stderr=subprocess.STDOUT,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not (state / "ts-status-started").exists():
+            if child.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("tailscale stub did not become ready")
+            time.sleep(0.05)
+        child.send_signal(signal.SIGINT)
+        result = child.wait(timeout=15)
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+raise SystemExit(result if result >= 0 else 128 - result)
+PY
+rc=$?
+check "追加7 tailscale已启动待中断" 1 \
+  "$([[ -e $TSM_STATE/ts-up-started ]] && echo 1 || echo 0)"
 check "追加7 tailscale中断退出码130" 130 "$rc"
 check "追加7 tailscale临时文件已清理" "" \
   "$(ls -A "$TSM_STATE/tmpdir" 2>/dev/null)"
 has "追加7 tailscale中断明说清理" "$(cat "$TSM_STATE/ts-int.out")" \
   "清理"
+if [[ ! -e $TSM_STATE/ts-up-started || $rc != 130 ]] ||
+   ! grep -q '清理' "$TSM_STATE/ts-int.out"; then
+  cat "$TSM_STATE/ts-int.out" >&2
+fi
 reset_base
 
 # --- 追加9：normalize 变量改名后行为不变 ---

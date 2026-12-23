@@ -2,13 +2,10 @@
 # shellcheck disable=SC2034
 # 签名自更新骨架（照 vbm/vhm 模式）：
 # 默认开、信任文件在源码树外、确认前后验两次、切换点锚定。
-# 尚无正式签名钥匙与切换点：明确标注未启用，绝不假装已签名。
-# 维护者生成钥匙并发布首个签名版本后，按 docs/维护者签名.md 填入切换点。
 # 由 tvm-common.sh 加载。
 
 TSM_OFFICIAL_REPO=OmenTwwnmfm/tailscale-vps-manager
-# 切换点：首个签名提交的完整哈希。为空 = 签名更新未启用（当前现状）。
-TSM_UPDATE_CUTOVER=""
+TSM_UPDATE_CUTOVER="e5dfd8f667ba248952b53ad8cad0a019511b4774"
 # 更新执行流程是否已实现（下载/验签/切换）。骨架阶段为 0：
 # 即使填了切换点、装了信任文件，也绝不假报已启用（第八轮审计
 # 低危）。实现更新流程的提交须同批把这里改成 1 并补齐验签。
@@ -19,8 +16,8 @@ tsm_update_status() {
   printf 'UPDATE_REQUIRE_SIGNED=%s（默认开）\n' "$TSM_UPDATE_REQUIRE_SIGNED"
   printf '信任文件：%s（须 root:600、父目录 root:700、非符号链接，永不自动替换）\n' "$TSM_TRUST_FILE"
   if [[ -z $TSM_UPDATE_CUTOVER ]]; then
-    printf '状态：未启用。尚无维护者签名钥匙与切换点，更新功能不开放；请按 README 手动升级（先 unlock、换版、再 lock）。\n'
-    printf '启用步骤见 docs/维护者签名.md：生成独立钥匙、注册 GitHub Signing Key、发布首个签名版本后填入切换点。\n'
+    printf '状态：未启用。尚未设置签名切换点；请按 README 手动升级（先 unlock、换版、再 lock）。\n'
+    printf '公钥与首发前的验签步骤见 docs/维护者签名.md。\n'
     return 1
   fi
   printf '切换点：%s\n' "$TSM_UPDATE_CUTOVER"

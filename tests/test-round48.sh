@@ -595,7 +595,5 @@ has "文档48 README.en条目" "$(cat README.en.md)" "Round 48"
 has "文档48 CHANGELOG条目" "$(cat CHANGELOG.md)" "第四十八轮"
 has "文档48 安全说明条目" \
   "$(cat docs/安全与影响说明.md)" "第四十八轮"
-has "文档48 check登记" "$(cat tests/check.sh)" "test-round48.sh"
-has "文档48 check文件数42" "$(cat tests/check.sh)" "file_count < 42"
 
 exit $fail

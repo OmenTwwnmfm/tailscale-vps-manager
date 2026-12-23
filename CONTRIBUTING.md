@@ -15,9 +15,22 @@
 
 ```bash
 bash tests/check.sh
+bash tests/check.sh --full
+TVM_JOBS=1 bash tests/check.sh --full
+TVM_REPORT_DIR=test-results bash tests/check.sh --full
 ```
 
-全套现有 43 个测试文件、约 1.4 万条断言；近期 GitHub 托管 runner 的完整执行约需 40-60 分钟（环境相关），CI 超时上限为 90 分钟。断言数随环境变化（root/普通用户、是否有 tailscale 等会影响 skip 数），报告结果时请注明环境与 skip 数，不要只报「通过」。
+无参数与 `--quick` 只运行 5 个冒烟文件：CLI 命名、CLI 行为、菜单/安装交互、调度器、测试模式信任门控。提交前、CI 和发布验收用 `--full`，覆盖防火墙、回滚、配置解析与 Tunnel 白名单。
+
+同组 YAML 样本都检查分类，首个命中白名单外的样本再验证各下游入口。白名单专项逐例检查拒绝、行号和修复提示，23 个结构类别代表再覆盖分类器、各下游入口、改写拒绝和文件不变，避免每种拼写都重复整个调用链。新增样本若涉及新的拒绝分支或不同的下游路径，应增加对应的入口代表。所有模式检查退出码、失败行和逐文件下限。全套另核对文件登记、总量与跳过数。
+
+白名单专项在同一台 1C/1G Linux 测试机串行前后对照：全部 76 个非法输入不变，断言由 1206 条降至 623 条，耗时由 319 秒降至 162 秒，两次均为退出 0、失败 0、跳过 0。这是一次专项观测，不代表完整套件或 GitHub CI 的提速比例。
+
+测试需 Bash 5.1+。默认并发 `min(nproc, 8)`，可设置 `TVM_JOBS=1` 串行或指定 1–256 的并发上限。CI 和发布流程用 4 并发。中断会终止测试进程组。终端按文件汇总通过数并保留错误详情。
+
+每个文件开始时立即显示名称，每 30 秒输出完成文件数、累计通过断言数和已用时间；结束时报告逐文件耗时。设置 `TVM_REPORT_DIR` 可保留独立运行目录中的逐文件日志和 `results.tsv`，默认临时日志自动清理。CI 与发布流程保留报告 7 天，并把逐文件耗时和结果写入 GitHub Actions Summary；同一 PR 的新运行会取消旧运行，main 推送的签名检查逐次保留。报告可能包含测试环境输出，分享前先脱敏。
+
+此前串行执行在 GitHub 托管 runner 上约需 40-60 分钟（环境相关），并行执行后的耗时待 Linux 完整测试确认，CI 超时上限仍为 90 分钟。断言数随环境变化（root/普通用户、是否有 tailscale 等会影响 skip 数），报告结果时请注明环境与 skip 数，不要只报「通过」。
 
 只改文档时可不跑全套，但 PR 里要明说未跑及原因；改了 `scripts/` 或 `tests/` 必须跑全套并贴结果（通过/失败/跳过数）。
 
@@ -26,11 +39,14 @@ bash tests/check.sh
 与 CI 相同命令（warning 级，零告警才算通过）：
 
 ```bash
-shellcheck -x --source-path=scripts --severity=warning \
-  run.sh scripts/*-manager.sh scripts/tvm-common.sh scripts/lib/*.sh tests/*.sh .github/scripts/*.sh
+lint_failed=0
+for script in run.sh scripts/*-manager.sh scripts/tvm-common.sh scripts/lib/*.sh tests/*.sh .github/scripts/*.sh; do
+  shellcheck -x --source-path=scripts --severity=warning "$script" || lint_failed=1
+done
+test "$lint_failed" -eq 0
 ```
 
-内存受限环境全量运行可能 OOM，可分块等价验证（逐文件或按 `scripts/lib`、`tests` 分组，参数不变），但须在 PR 中注明是分块结果，不得冒充全量单次运行。
+逐文件检查与 CI 一致，降低 ShellCheck 峰值内存且保留全部文件覆盖；逐文件结果任一失败，汇总即失败。不要把未完成的检查报成全绿。
 
 ## 提交纪律
 

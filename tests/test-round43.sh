@@ -2,12 +2,13 @@
 # 第四十三轮回归：管理台按 OT 指定结构重组。
 # 01 查看[01]-[07] / 02 完整配置向导[08]-[13] /
 # 03 锁网流程[14]-[16] / 04 维护[17]-[18]、[00] 退出。
-# 单项入口独立进对应步骤；状态行下一步同步新编号；
+# 单项入口独立进对应步骤；状态行给出正确的恢复入口；
 # 子命令接口不变。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 export TSM_TEST_MODE=1
-TSM_STATE=$(mktemp -d)
+TSM_STATE=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$TSM_STATE"' EXIT
 export TSM_STATE
 export TSM_CONF=$TSM_STATE/none.conf
 export TSM_GUARD_STATE=$TSM_STATE/guard.state
@@ -23,7 +24,7 @@ has() { case $2 in *"$3"*) check "$1" 1 1 ;; *) check "$1" 1 0 ;; esac; }
 hasnt() { case $2 in *"$3"*) check "$1" 1 0 ;; *) check "$1" 1 1 ;; esac; }
 menu() { printf '%b' "$1" | bash scripts/tvm-manager.sh 2>&1; }
 
-# 未锁：四分区 + 编号 + 下一步指向 [08] 一键完整配置
+# 未锁：四分区 + 编号
 rm -f "$TSM_GUARD_STATE"
 out=$(menu '00\n')
 has "菜单43 查看分区" "$out" "01 · 查看（只读）"
@@ -41,18 +42,29 @@ has "菜单43 15确认" "$out" "[15] 确认锁网生效"
 has "菜单43 16解锁" "$out" "[16] 解锁"
 has "菜单43 17修复" "$out" "[17] 修复开机 unit"
 has "菜单43 18卸载" "$out" "[18] 卸载"
-has "菜单43 下一步08" "$out" "[08] 一键完整配置"
-case $out in *"[08] 一键完整配置"*"← 下一步"*)
-  check "菜单43 下一步标记在08" 1 1 ;;
-  *) check "菜单43 下一步标记在08" 1 0 ;; esac
+has "菜单43 状态行未锁" "$out" "状态：未锁网"
+has "菜单43 预发布标识完整" "$out" "experimental（预发布，未真机验证） · 零公网入站"
+hasnt "菜单43 无默认下一步箭头" "$out" "← 下一步"
 hasnt "菜单43 无旧14向导" "$out" "[14] 零入站全套配置向导"
 
-# pending：下一步指向 [15] 确认，状态行文案同步
+# pending：超过一天仍按时分秒显示
 printf 'status=pending\nbackend=iptables\ndeadline_epoch=%s\n' \
-  $(( $(date +%s) + 600 )) >"$TSM_GUARD_STATE"
+  $(( $(date +%s) + 90061 )) >"$TSM_GUARD_STATE"
 out=$(menu '00\n')
 has "菜单43 pending状态行15" "$out" "选 [15] 确认"
-has "菜单43 pending下一步15" "$out" "[15] 确认锁网生效（须 tailnet 新连接）  ← 下一步"
+hasnt "菜单43 pending无下一步箭头" "$out" "← 下一步"
+
+countdown_ok=0
+[[ $out =~ 剩余[[:space:]]25:0[01]:[0-5][0-9] ]] && countdown_ok=1
+check "菜单43 跨天倒计时" 1 "$countdown_ok"
+printf 'status=pending\nbackend=iptables\ndeadline_epoch=1000000000\n' >"$TSM_GUARD_STATE"
+has "菜单43 过期待回滚" "$(menu '00\n')" "确认窗口已过期，等待回滚"
+printf 'status=confirmed\nbackend=nftables\n' >"$TSM_GUARD_STATE"
+has "菜单43 已锁后端" "$(menu '00\n')" "状态：已锁定（confirmed）· 后端 nftables"
+printf 'status=garbage\n' >"$TSM_GUARD_STATE"
+out=$(menu '00\n')
+has "菜单43 损坏状态指向审计" "$out" "请选 [02] 审计"
+hasnt "菜单43 损坏不假报未锁" "$out" "状态：未锁网"
 
 # rollback-failed：指向 [02] 审计后 [16] 解锁
 printf 'status=rollback-failed\nbackend=iptables\n' >"$TSM_GUARD_STATE"
@@ -61,6 +73,9 @@ has "菜单43 回滚失败指向16" "$out" "[16] 解锁"
 
 # 单项入口分发：[09] 进 Tailscale 子菜单，0 返回再 0 退出
 rm -f "$TSM_GUARD_STATE"
+for choice in 7 07; do
+  has "菜单43 $choice 更新状态" "$(menu "$choice\n00\n")" "== 签名自更新 =="
+done
 out=$(menu '09\n0\n00\n')
 has "菜单43 09进tailscale子菜单" "$out" "== Tailscale 安装与配置 =="
 # [12] 进 Tunnel 子菜单
@@ -75,6 +90,7 @@ has "菜单43 13问域名" "$out" "公开应用域名"
 # 无效选择提示范围 01-18
 rc=0; out=$(menu '19\n00\n') || rc=$?
 check "菜单43 无效19rc64" 64 "$rc"
+has "菜单43 无效选择前缀" "$out" "[警告] 无效选择"
 has "菜单43 无效提示范围" "$out" "01-18"
 
 # README 预览与新结构同步
