@@ -2,7 +2,7 @@
 
 Zero-public-port manager for a VPS: the management plane (SSH + 1Panel dashboard) is reachable only over Tailscale and invisible to the internet; public apps go through Cloudflare Tunnel, also without opening any inbound port.
 
-> Status: **v0.2.0 experimental (first public release (0.1.0 folded into 0.2.0 before tagging), pre-release / not yet verified on real machines; until it is tagged, `main` is the reference)**. This is an English summary — **the Chinese [README.md](README.md) is authoritative**; if the two disagree, follow the Chinese text. Security reports: [SECURITY.md](SECURITY.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
+> Status: **v0.2.0 experimental (first public release, pre-release; automated tests have run on two hosts, but live deployment acceptance is incomplete)**. Release status and assets: [v0.2.0 Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.2.0); `main` is a development branch, not an accepted release. This is an English summary — **the Chinese [README.md](README.md) is authoritative**; if the two disagree, follow the Chinese text. Security reports: [SECURITY.md](SECURITY.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Main menu
 
@@ -70,18 +70,21 @@ Manual conversion: fix line by line using the rejection hints — expand flow en
 
 Prerequisites: the VPS provider's rescue console/VNC verified to work (Tailscale install/login can be done by the setup wizard; before locking, key expiry must be disabled and SSH reachable over the tailnet), and `sudo` (or a root shell without the `sudo` prefixes). The repo must live in a root-owned path not writable by others (the installer refuses to run as root from a user-writable directory).
 
-> The maintainer signing public key is recorded, but the first signed release is still pending: below is the flow for after that release; cloning `main` now is pre-release trial use, not production locking. Replace `<latest release tag>` with the actual tag once published.
+> Install the fixed signed tag `v0.2.0` below; check the [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.2.0) for publication status. Cloning `main` is development trial use. A signed release establishes provenance, not successful live deployment acceptance; do not use it for production locking without validation. If the release or tag is unavailable, wait rather than bypass verification.
 
 ```bash
 # Dependencies (Ubuntu/Debian package names; both iptables and
 # nftables tools are required, python3 is a hard dependency.
 # Tailscale can be installed/logged in separately or via the setup wizard.)
-sudo apt-get update
-sudo apt-get install -y git iptables nftables iproute2 util-linux coreutils python3 ca-certificates curl openssh-client diffutils tar gzip findutils grep sed mawk sudo
+sudo apt-get update &&
+sudo env UCF_FORCE_CONFFOLD=1 \
+  apt-get -o Dpkg::Options::="--force-confold" install -y \
+  git iptables nftables iproute2 util-linux coreutils python3 \
+  ca-certificates curl openssh-client diffutils tar gzip findutils grep sed mawk sudo
 # systemd and openssh-server are journey prerequisites (install first if absent);
 # cloudflared and rclone+apache2-utils are optional per-feature
 
-sudo git clone --branch <latest release tag> https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager
+sudo git clone --branch v0.2.0 https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager
 sudo chown -R root:root /opt/tailscale-vps-manager
 sudo find /opt/tailscale-vps-manager -type d -exec chmod 755 {} +
 cd /opt/tailscale-vps-manager
@@ -89,7 +92,7 @@ cd /opt/tailscale-vps-manager
 # against the fingerprint published on the maintainer's GitHub
 # profile (https://github.com/OmenTwwnmfm), character for character.
 ssh-keygen -lf docs/maintainer-signing.pub
-sudo git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-tag <latest release tag>
+sudo git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-tag v0.2.0
 
 # Optional config (defaults apply if skipped)
 sudo install -d -m 700 /etc/tailscale-vps-manager
@@ -153,7 +156,7 @@ sudo install -m 600 /opt/tailscale-vps-manager/scripts/tvm.conf.example /etc/tai
 cd /opt/tailscale-vps-manager && sudo bash ./run.sh help && sudo tvm status
 ```
 
-Until the first signed release is published, the asset channel is not enabled; recording a public key does not publish a release. Do not run assets of unknown origin as root. Never overwrite scripts while pending/confirmed (see Safety boundaries). Then continue with step 2 (rebinding) and step 3 (first lock) below.
+Download assets only from the matching GitHub Release and complete the hash, signed-tag and source-tree checks above. If the release is unavailable, wait; a `main` snapshot is not a release asset. Do not run assets of unknown origin as root. Never overwrite scripts while pending/confirmed (see Safety boundaries). Then continue with step 2 (rebinding) and step 3 (first lock) below.
 
 ### Step 2: rebinding sshd and the 1Panel panel to the tailnet (before locking, do not skip)
 

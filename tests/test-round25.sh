@@ -5,7 +5,8 @@
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 export TSM_TEST_MODE=1
-TSM_STATE=$(mktemp -d)
+TSM_STATE=$(mktemp -d /tmp/tvm-round25.XXXXXXXX)
+trap 'rm -rf -- "$TSM_STATE"' EXIT
 export TSM_STATE
 export TSM_CONF=$TSM_STATE/none.conf
 export TSM_GUARD_STATE=$TSM_STATE/guard.state
@@ -15,6 +16,7 @@ export TSM_LOCK=$TSM_STATE/manager.lock
 export TSM_DOCKER_BRIDGES="br-0123456789ab br-evil br-0123"
 # shellcheck source=../scripts/tvm-common.sh
 source scripts/tvm-common.sh
+tsm_test_mode || exit 1
 for m in status audit firewall guard vhm-link tunnel webdav update; do
   tsm_load_lib "$m"
 done
@@ -237,6 +239,7 @@ rc=0; tsm_repair >/dev/null 2>&1 || rc=$?
 check "repair 未锁定拒绝" 1 "$rc"
 
 # --- uninstall：锁定中拒绝、解锁后清单清理 ---
+source tests/uninstall-fixture.sh
 tsm_guard_write_state iptables 0 0 confirmed ""
 rc=0; out_text=$(tsm_uninstall --yes 2>&1) || rc=$?
 check "uninstall 锁定中拒绝" 1 "$rc"
@@ -259,6 +262,10 @@ check "uninstall 删指向本仓库的入口" "absent" \
   "$([[ -e $TSM_STATE/tvm-bin ]] && echo present || echo absent)"
 rc=0; tsm_guard_boot_units_ok || rc=$?
 check "uninstall 后 boot unit 不就位" 1 "$rc"
+check_contains "uninstall systemctl 仅走夹具" \
+  "stop tsm-guard-rollback-window*.timer tsm-guard-rollback-window*.service tsm-guard-rollback.timer" \
+  "$(cat "$TSM_STATE/uninstall-systemctl.log")"
+check "uninstall 无意外 systemctl 调用" absent \
+  "$([[ -e $TSM_STATE/uninstall-systemctl-unexpected.log ]] && echo present || echo absent)"
 
-rm -rf "$TSM_STATE"
 exit $fail

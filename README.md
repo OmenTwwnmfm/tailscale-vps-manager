@@ -23,7 +23,7 @@
 
 `tailscale-vps-manager`（`tvm`）管网络层：管理面（SSH + 1Panel 仪表盘）只走 Tailscale 私人网络（tailnet），对互联网不可见；公开应用走 Cloudflare Tunnel（隧道），同样不开任何入站端口。兄弟项目 vaultwarden-hardening-manager（vhm）管主机层加固，vaultwarden-backup-manager（vbm）管备份；本项目与 vhm 只读联动校验、不改 vhm 配置。
 
-> 状态：**v0.2.0 experimental（首个公开版本（0.1.0 未发布即并入 0.2.0），预发布/未真机验证，未发布前以 main 为准）**。经多轮深度代码审计修复，轮次与明细见 CHANGELOG。锁网/回滚逻辑已用假执行器、固定样本与双机隔离集成测试验证，但真实 Tailscale 登录确认、systemd timer 实际触发、重启重应用与真实 cloudflared **尚未真机验证**（见「支持矩阵与验证口径」）；首次锁网务必在有救援控制台的机器上、按迁移顺序逐步操作。
+> 状态：**v0.2.0 experimental（首个公开版本，预发布；已做双机自动化测试，真实业务接管验收未完成）**。经多轮深度代码审计修复，轮次与明细见 CHANGELOG。锁网/回滚逻辑已用假执行器、固定样本与双机隔离集成测试验证，但真实 Tailscale 登录确认、systemd timer 实际触发、重启重应用与真实 cloudflared **尚未真机验证**（见「支持矩阵与验证口径」）；首次锁网务必在有救援控制台的机器上、按迁移顺序逐步操作。发布状态与附件见 [v0.2.0 Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.2.0)，不要把 `main` 当作已验收发布版。
 >
 > English summary: [README.en.md](README.en.md)（以中文 README 为准）。安全报告见 [SECURITY.md](SECURITY.md)，贡献见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
@@ -51,7 +51,7 @@
 
 ### 第 2 步：在服务器上装 tvm
 
-SSH 登录服务器后执行（把仓库放到 /opt 并安装全局命令 `tvm`）：
+SSH 登录服务器后执行（把签名发布版放到 /opt 并安装全局命令 `tvm`）。先将本页「维护者签名公钥」的指纹与维护者主页逐字核对一致，命令中的验签也必须通过；任一不一致立即停止：
 
 ```bash
 sudo apt-get update &&
@@ -59,13 +59,14 @@ sudo env UCF_FORCE_CONFFOLD=1 \
   apt-get -o Dpkg::Options::="--force-confold" install -y \
   git iptables nftables iproute2 util-linux coreutils python3 \
   ca-certificates curl openssh-client diffutils tar gzip findutils grep sed mawk sudo &&
-sudo git clone https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager &&
+sudo git clone --branch v0.2.0 https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager &&
 sudo chown -R root:root /opt/tailscale-vps-manager &&
 cd /opt/tailscale-vps-manager &&
+sudo git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-tag v0.2.0 &&
 sudo bash ./run.sh
 ```
 
-> 当前为预发布（无签名 tag）：克隆 main 属试用；正式发布后按「安装」节验签流程走。
+> 安装固定的签名 tag，不跟随 `main`。若 Release 或 tag 尚不可用，请等待发布，不要改成跳过验签。签名用于确认来源，不代表实验性版本已完成生产验收；完整核对步骤见「安装」。
 
 命令成功后直接进入 `tvm` 主菜单；任一步失败，不会继续后面的安装步骤。依赖安装自动保留本机已修改的配置（包括 SSH），相当于配置冲突时选择“保留当前版本”；软件包仍可更新，新默认配置中的必要调整应稍后人工核对合并。其他提示不强行代答。root 用户可直接执行上述命令（需已安装 `sudo`），或去掉各条命令开头的 `sudo`。目录已存在时不要删除重装，按「升级」节操作。
 
@@ -184,7 +185,7 @@ tvm 自动改/审计 cloudflared 配置（`tunnel ingress-add`/`ingress-remove`/
 
 前置：救援控制台/VNC 已验证能进（Tailscale 未装/未登录可用配置向导完成，见「配置向导」；锁网前仍须节点已关密钥过期、能经 tailnet SSH 登录）；有 `sudo`（或以 root shell 执行并去掉命令中的 `sudo` 前缀）。仓库必须放在 root 所有、他人不可写的路径下（安装器会拒绝从普通用户可写目录以 root 运行，防脚本被替换提权）。
 
-> 维护者签名公钥已登记，但首个签名版本仍待发布：下节为首个签名版本发布后的正式流程；现在克隆 `main` 属预发布试用，勿直接上生产锁网。发布后把 `<最新发布 tag>` 换成实际 tag（如 `v0.2.0`）。
+> 以下固定安装 `v0.2.0` 签名版本，发布状态以 [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.2.0) 为准。克隆 `main` 属开发试用；签名发布不等于完成真实业务验收，勿直接上生产锁网。
 
 ```bash
 # 0. 安装依赖（Ubuntu/Debian 口径；其他发行版包名自理）
@@ -199,7 +200,7 @@ sudo env UCF_FORCE_CONFFOLD=1 \
 
 # 1. 克隆发布 tag 到 /opt 并收紧属主与权限
 #    （/opt/tailscale-vps-manager 已存在时先确认是旧安装，走「升级」节，不要覆盖克隆）
-sudo git clone --branch <最新发布 tag> https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager
+sudo git clone --branch v0.2.0 https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager
 sudo chown -R root:root /opt/tailscale-vps-manager
 sudo find /opt/tailscale-vps-manager -type d -exec chmod 755 {} +
 cd /opt/tailscale-vps-manager
@@ -209,7 +210,7 @@ cd /opt/tailscale-vps-manager
 # 再验 tag 签名；任一不一致立即停，不要继续安装。
 ssh-keygen -lf docs/maintainer-signing.pub
 # 输出形如：256 SHA256:<指纹> <注释> (ED25519)
-sudo git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-tag <最新发布 tag>
+sudo git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-tag v0.2.0
 # 成功输出形如：Good "git" signature for <维护者标识> with ED25519 key SHA256:<同一指纹>
 
 # 2. 配置（可选；不复制则用默认值）
@@ -353,7 +354,7 @@ sudo bash ./run.sh help
 sudo tvm status
 ```
 
-首个签名版本发布前附件渠道未启用，不要下载来历不明的附件以 root 运行；公钥登记不等于已发布，克隆 `main` 属预发布试用，口径见上节。
+附件只从对应的 GitHub Release 获取，并完成上述哈希、签名 tag 与源码树比对；不要下载来历不明的附件以 root 运行。Release 尚不可用时请等待发布，不能用 `main` 开发快照冒充发布附件。
 
 ## 支持矩阵与验证口径
 

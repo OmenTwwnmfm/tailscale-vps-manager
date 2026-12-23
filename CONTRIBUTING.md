@@ -36,6 +36,8 @@ TVM_REPORT_DIR=test-results bash tests/check.sh --full
 
 ## ShellCheck
 
+测试模式不等于宿主命令沙箱。卸载用例须加载 `tests/uninstall-fixture.sh`，通过命令模拟隔离 `systemctl`；新增服务变更用例也必须提供模拟，不能依赖 CI 容器未运行 systemd 来避免宿主操作。
+
 与 CI 相同命令（warning 级，零告警才算通过）：
 
 ```bash

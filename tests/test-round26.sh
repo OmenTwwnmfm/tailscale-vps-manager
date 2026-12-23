@@ -6,7 +6,8 @@
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 export TSM_TEST_MODE=1
-TSM_STATE=$(mktemp -d)
+TSM_STATE=$(mktemp -d /tmp/tvm-round26.XXXXXXXX)
+trap 'rm -rf -- "$TSM_STATE"' EXIT
 export TSM_STATE
 export TSM_CONF=$TSM_STATE/none.conf
 export TSM_GUARD_STATE=$TSM_STATE/guard.state
@@ -16,6 +17,7 @@ export TSM_LOCK=$TSM_STATE/manager.lock
 export TSM_DOCKER_BRIDGES="br-0123456789ab"
 # shellcheck source=../scripts/tvm-common.sh
 source scripts/tvm-common.sh
+tsm_test_mode || exit 1
 for m in status audit firewall guard vhm-link tunnel webdav update; do
   tsm_load_lib "$m"
 done
@@ -466,6 +468,7 @@ check_contains "manager 恢复名单含 repair/uninstall" \
   scripts/tvm-manager.sh)"
 
 # --- H1 uninstall 双后端残留门 ---
+source tests/uninstall-fixture.sh
 tsm_guard_write_state iptables 0 0 unlocked ""
 printf 'snapshot\n' >"$TSM_FW_SNAPSHOT"
 printf "#!/usr/bin/env bash\nexec bash '%s/scripts/tvm-manager.sh' \"\$@\"\n" \
@@ -494,6 +497,8 @@ done
   [[ $rc == 1 ]] || exit 1
 ) && echo "ok - uninstall 另一后端残留拒绝" || {
   echo "FAIL - uninstall 另一后端残留拒绝"; fail=1; }
+check "uninstall 残留拒绝不调用 systemctl" "" \
+  "$(cat "$TSM_STATE/uninstall-systemctl.log")"
 # 入口精确性：注释提及路径的他人脚本保留
 tsm_fw_residual_present() { return 1; }
 printf '#!/usr/bin/env bash\n# see %s/scripts/tvm-manager.sh\necho mine\n' \
@@ -539,6 +544,10 @@ check "uninstall 保留日志" "present" \
 check "uninstall 保留锁文件" "present" \
   "$([[ -e $TSM_LOCK ]] && echo present || echo absent)"
 check_contains "uninstall 清单明说不删配置" "配置文件" "$out_text"
+check_contains "uninstall systemctl 仅走夹具" \
+  "stop tsm-guard-rollback-window*.timer tsm-guard-rollback-window*.service tsm-guard-rollback.timer" \
+  "$(cat "$TSM_STATE/uninstall-systemctl.log")"
+check "uninstall 无意外 systemctl 调用" absent \
+  "$([[ -e $TSM_STATE/uninstall-systemctl-unexpected.log ]] && echo present || echo absent)"
 
-rm -rf "$TSM_STATE"
 exit $fail
