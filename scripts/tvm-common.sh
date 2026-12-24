@@ -239,7 +239,7 @@ done
 TSM_VW_PORTS=""              # Vaultwarden 本地端口（空格分隔），用于隧道暴露检测
 TSM_TAILNET_PORTS=${TSM_TAILNET_PORTS:-} # tailnet 来源 TCP 端口白名单（空格分隔）；空=旧形态 tailnet 全端口（迁移默认）
 TSM_SSH_PORT=${TSM_SSH_PORT:-22}        # SSH 端口，白名单非空时必须包含（防锁死管理通道）
-TSM_UPDATE_REQUIRE_SIGNED=1  # 签名自更新默认开；尚无签名钥匙，见 docs/维护者签名.md
+TSM_UPDATE_REQUIRE_SIGNED=1  # 签名发布版更新默认开；0 停用，不提供免签更新
 
 # 配置值校验：拼进命令/systemd 单元的值必须先过白名单形状，
 # 防止空格/引号注入与无意义数值。

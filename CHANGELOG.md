@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.1 — experimental
+
+签名程序更新与保留数据的覆盖安装版本；继续标记为 experimental/预发布。发布状态与附件以 [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.1) 为准。
+
+- 新增仅程序覆盖安装：从独立签名源码运行 `bash ./run.sh install <目标目录>`，兼容已有目录、缺少标签或 Git 元数据；保留配置、状态、快照、日志、业务数据和额外文件，备份旧程序，可捕获替换错误时恢复。
+- 新增交互启动检查、维护菜单 [07] 与 `tvm update`：校验官方签名标签、VERSION、main/固定切换点祖先关系和完整提交签名链，输入 yes 更新、0 跳过进入菜单；增加 `--check` 与 `status`。不降级，非交互启动及其他子命令不联网检查，断网/验签失败继续使用本地控制台。
+- 确认后拿锁重新核验信任与程序；pending/confirmed/损坏 guard 状态拒绝替换。信任文件放在源码树外，首次引导仅使用已公布固定公钥，不自动轮换。
+- 增加真实 Git/临时 SSH 钥匙、TTY 交互和程序事务回归测试，菜单预览从当前源码重新生成。公开 v0.3.0 标签保持不变，新能力由 v0.3.1 交付。
+
+- 发布前本地验证：Linux 全量回归加修正后受影响用例重跑，43 个文件、9681 条通过、0 失败、1 跳过（root 可读取 chmod 000 文件）；新更新专项 30/30，ShellCheck 0.10.0 覆盖 64 文件最终全部通过。该结果是合并证据，非单次全量全绿；向导专项首轮两条失败，未改该专项代码和断言，单独重跑通过，原因仍未确认。发布候选还须通过 Ubuntu 22.04/24.04 CI 与 tag 全量发布门禁。
+- 真实业务接管、Tailscale 登录与新 SSH 确认、ssh.socket 实际改绑、systemd timer 实际触发、重启恢复、Docker 重启规则、真实 cloudflared 和外部扫描仍未验收。程序替换能处理可捕获错误，不保证掉电或 SIGKILL 时整目录原子性。
+
 ## v0.3.0 — experimental
 
 首个公开签名预发布版本。发布状态以 [GitHub Releases](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.0) 为准；保留 experimental/预发布标识，不代表已完成真实业务接管验收。

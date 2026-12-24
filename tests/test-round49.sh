@@ -15,6 +15,12 @@ PINNED_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 PROD_ENV=(PATH="$PINNED_PATH" HOME=/root LANG=C.UTF-8
   LC_ALL=C.UTF-8 TMPDIR=/tmp
   TSM_STATE=/var/lib/tailscale-vps-manager)
+# 明确构造不可信入口，root/普通 CI 用户都应在信任检查拒绝；
+# 不依赖当前源码树恰好由普通用户所有。
+entry49=$TSM_STATE/untrusted-entry/scripts/tvm-manager.sh
+mkdir -p "${entry49%/*}"
+cp scripts/tvm-manager.sh "$entry49"
+chmod 666 "$entry49"
 
 # --- M-A1 入口 env 换行死循环 ---
 # 含换行 cwd：PWD 值含换行不得判脏死循环
@@ -23,7 +29,7 @@ b"
 tout=$(cd "$TSM_STATE/cwd/a
 b" && env -i "${PROD_ENV[@]}" PWD="$PWD" \
   timeout 5 /bin/bash --posix \
-  "$OLDPWD/scripts/tvm-manager.sh" version 2>&1); rc=$?
+  "$entry49" version 2>&1); rc=$?
 check "M-A1 换行cwd不死循环" 1 "$rc"
 has "M-A1 换行cwd到达信任检查" "$tout" "不是 root 所有"
 # keep 值含换行/控制字符：SSH/SUDO 非法丢弃不循环
@@ -34,7 +40,7 @@ PATH=/evil" \
 PATH=/evil" \
   "SSH_CONNECTION=1.2.3.4	1 5.6.7.8 22"; do
   tout=$(env -i "${PROD_ENV[@]}" "$spec" \
-    timeout 5 /bin/bash --posix scripts/tvm-manager.sh \
+    timeout 5 /bin/bash --posix "$entry49" \
     version 2>&1); rc=$?
   check "M-A1 keep非法丢弃不循环[${spec%%=*}/$(printf '%s' "$spec" | wc -l)]" \
     1 "$rc"
@@ -49,7 +55,7 @@ evil" \
   "TSM_CLOUDFLARED_CONF=/etc/cf.yml
 evil"; do
   tout=$(env -i "${PROD_ENV[@]}" "$spec" \
-    timeout 5 /bin/bash --posix scripts/tvm-manager.sh \
+    timeout 5 /bin/bash --posix "$entry49" \
     version 2>&1); rc=$?
   check "M-A1 TSM控制字符拒绝[${spec%%=*}]" 1 "$rc"
   has "M-A1 TSM控制字符明说[${spec%%=*}]" "$tout" "控制字符"
@@ -60,13 +66,14 @@ cat >"$TSM_STATE/dup_exec.py" <<'PY'
 import ctypes, sys
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
 argv = (ctypes.c_char_p * 5)(b"bash", b"--posix",
-        b"scripts/tvm-manager.sh", b"version", None)
-pairs = [a.encode() for a in sys.argv[1:]]
+        sys.argv[1].encode(), b"version", None)
+pairs = [a.encode() for a in sys.argv[2:]]
 envp = (ctypes.c_char_p * (len(pairs) + 1))(*pairs, None)
 libc.execve(b"/bin/bash", argv, envp)
 sys.exit(127)
 PY
 tout=$(timeout 5 python3 "$TSM_STATE/dup_exec.py" \
+  "$entry49" \
   "PATH=$PINNED_PATH" "PATH=/evil" "HOME=/root" \
   "LANG=C.UTF-8" "LC_ALL=C.UTF-8" "TMPDIR=/tmp" \
   "SSH_CONNECTION=a" "SSH_CONNECTION=b" \
@@ -74,6 +81,7 @@ tout=$(timeout 5 python3 "$TSM_STATE/dup_exec.py" \
 check "M-A1 重复env不循环" 1 "$rc"
 has "M-A1 重复env到达信任检查" "$tout" "不是 root 所有"
 tout=$(timeout 5 python3 "$TSM_STATE/dup_exec.py" \
+  "$entry49" \
   "PATH=$PINNED_PATH" "HOME=/root" "LANG=C.UTF-8" \
   "LC_ALL=C.UTF-8" "TMPDIR=/tmp" \
   "SSH_CONNECTION=a" "SSH_CONNECTION=x
@@ -82,6 +90,7 @@ PATH=/evil" \
 check "M-A1 重复SSH换行不循环" 1 "$rc"
 has "M-A1 重复SSH换行到达信任检查" "$tout" "不是 root 所有"
 tout=$(timeout 5 python3 "$TSM_STATE/dup_exec.py" \
+  "$entry49" \
   "PATH=$PINNED_PATH" "HOME=/root" "LANG=C.UTF-8" \
   "LC_ALL=C.UTF-8" "TMPDIR=/tmp" \
   "TSM_STATE=/var/lib/tailscale-vps-manager" \

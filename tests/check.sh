@@ -39,6 +39,7 @@ declare -A min_ok_file=(
   [test-config-parse.sh]=1000
   [test-firewall-guard.sh]=1380
   [test-menu-preview.sh]=24
+  [test-program-update.sh]=30
   [test-round25.sh]=42
   [test-round26.sh]=75
   [test-round27.sh]=160

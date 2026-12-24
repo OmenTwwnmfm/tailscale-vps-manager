@@ -6,3 +6,4 @@ guard.state
 /.playwright-cli/
 /test-results/
 __pycache__/
+/.tvm-program.json

@@ -12,7 +12,7 @@ tailscale-vps-manager 会以 root 修改防火墙规则（锁网、回滚、开�
 
 | 版本 | 是否接受安全报告 |
 |---|---|
-| 最新发布版（当前为 0.3.0 experimental；发布状态以 GitHub Releases 为准） | 是 |
+| 最新发布版（当前为 0.3.1 experimental；发布状态以 GitHub Releases 为准） | 是 |
 | 更早的版本 / 未打 tag 的历史提交 | 否，请先升级到最新版复现 |
 
 本项目处于早期阶段（0.x，experimental/实验性）：已在两台服务器运行自动化测试，但真实业务接管验收未完成，详见 README 支持矩阵。签名发布不代表可直接用于生产。不维护多条版本线；修复只进最新版，不为旧版单独发补丁。
@@ -44,7 +44,7 @@ tailscale-vps-manager 会以 root 修改防火墙规则（锁网、回滚、开�
 以下已在 README 与 `docs/安全与影响说明.md` 明示，属于已知边界而非新漏洞（但如果你能证明实际影响超出明示范围，仍欢迎报告）：
 
 - 真实 Tailscale 登录 confirm、systemd timer 实际触发、重启重应用、真实 cloudflared 尚未真机验证；
-- 签名自更新未启用（维护者公钥已登记，但切换点未设、更新执行流程未实现），`tvm update` 只报告状态；
+- v0.3.1 支持签名发布标签更新与仅程序覆盖安装，旧版 v0.3.0 不含该功能；签名确认来源，不代表业务验收。文件级替换在可捕获错误时恢复旧程序，掉电 / SIGKILL 不保证整目录原子性，详见 `docs/程序安装与更新.md`；
 - poison 场景出口 A：systemd 配置被毒化时 confirm 被拒绝、只能试运行到窗口到期自动回滚；
 - DHCP / ICMPv6 必需回包放行是「零公网端口」的明示例外；
 - 审计范围外项（macvlan/ipvlan、Funnel、SCTP、NETMAP/tproxy/ebtables/XDP/TEE 等）。

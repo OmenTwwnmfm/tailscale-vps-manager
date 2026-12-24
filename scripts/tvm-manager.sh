@@ -496,7 +496,7 @@ tailscale-vps-manager $TSM_VERSION_LABEL —— VPS 零公网端口管理器
                     Cloudflare Tunnel 状态 / 安装配置 / 公开应用 ingress
   webdav [plan|check] WebDAV 状态 / 部署计划 / 数据目录内容检查
   vhm               vhm 联动只读校验（SSH/面板绑定）
-  update            签名自更新状态
+  update [--check|status]  检查签名发布版；yes 更新、0 跳过
   version           显示版本
   help              本帮助
 
@@ -672,10 +672,10 @@ row(f"{version} · 零公网入站","center")
 row("Powered by OmenTwwnmfm","center")
 row(); row(status,"center"); sep()
 sections=[
- ("01 · 查看（只读）",[("[01]","综合状态体检"),("[02]","公网监听审计"),("[03]","Tailscale 状态"),("[04]","Cloudflare Tunnel 状态"),("[05]","WebDAV 状态 / 部署计划"),("[06]","vhm 联动校验（只读）"),("[07]","签名自更新状态")]),
+ ("01 · 查看（只读）",[("[01]","综合状态体检"),("[02]","公网监听审计"),("[03]","Tailscale 状态"),("[04]","Cloudflare Tunnel 状态"),("[05]","WebDAV 状态 / 部署计划"),("[06]","vhm 联动校验（只读）")]),
  ("02 · 完整配置向导",[("[08]","一键完整配置（绑管理面→锁网→Tunnel→审计）"),("[09]","Tailscale 安装/登录/配置"),("[10]","SSH 绑定 tailnet"),("[11]","1Panel 绑定 tailnet"),("[12]","Cloudflare Tunnel 安装/配置"),("[13]","公开应用接入（ingress）")]),
  ("03 · 锁网流程（变更防火墙）",[("[14]","锁网（仅 tailnet 入站，带回滚确认）"),("[15]","确认锁网生效（须 tailnet 新连接）"),("[16]","解锁（恢复快照）")]),
- ("04 · 维护",[("[17]","修复开机 unit / 漂移规则（repair）"),("[18]","卸载（先 unlock）")]),
+ ("04 · 维护",[("[07]","检查 / 更新程序（签名校验，保留数据）"),("[17]","修复开机 unit / 漂移规则（repair）"),("[18]","卸载（先 unlock）")]),
 ]
 for title,items in sections:
     row(title)
@@ -688,7 +688,7 @@ PYMENU
   else
     printf '\n========== tailscale-vps-manager %s ==========\n%s\n' "$TSM_VERSION_LABEL" "$status_line"
     printf '[01] 综合状态体检  [02] 公网监听审计  [03] Tailscale 状态\n'
-    printf '[04] Tunnel 状态  [05] WebDAV  [06] vhm 联动  [07] 更新状态\n'
+    printf '[04] Tunnel 状态  [05] WebDAV  [06] vhm 联动  [07] 检查 / 更新程序\n'
     printf '[08] 一键完整配置  [09] Tailscale 安装/登录/配置  [10] SSH 绑定\n'
     printf '[11] 1Panel 绑定  [12] Tunnel 安装/配置  [13] 公开应用接入\n'
     printf '[14] 锁网  [15] 确认锁网  [16] 解锁  [17] repair  [18] 卸载  [00] 退出\n'
@@ -719,7 +719,7 @@ tsm_menu() {
          part=0; tsm_webdav_plan || part=$?
          ((part > last_rc)) && last_rc=$part ;;
       6|06) last_rc=0; tsm_vhm_report || last_rc=$? ;;
-      7|07) last_rc=0; tsm_update_status || last_rc=$? ;;
+      7|07) last_rc=0; tsm_update_offer manual || last_rc=$? ;;
       8|08) last_rc=0; tsm_setup_all || last_rc=$? ;;
       9|09) last_rc=0; tsm_ts_wizard || last_rc=$? ;;
       10) last_rc=0; tsm_setup_sshd || last_rc=$? ;;
@@ -756,7 +756,7 @@ main() {
   esac
   # 无参子命令多余参数一律报错，不静默忽略（低危修复）。
   case $cmd in
-    menu|status|audit|confirm|repair|vhm|update)
+    menu|_updated-menu|status|audit|confirm|repair|vhm)
       if (($# > 1)); then
         printf '[错误] 子命令 %s 不接受参数：%s\n' "$cmd" "$2" >&2
         return 64
@@ -764,7 +764,11 @@ main() {
       ;;
   esac
   case $cmd in
-    menu) tsm_menu ;;
+    menu) tsm_update_startup; tsm_menu ;;
+    _updated-menu) tsm_menu ;;
+    _program-install)
+      (($# == 2)) || return 64
+      tsm_update_install "$2" ;;
     status) tsm_status_all ;;
     tailscale)
       case ${2:-status} in
@@ -817,7 +821,14 @@ main() {
         *) printf '[错误] webdav 未知参数：%s（可用：plan|check）\n' "$2" >&2; return 64 ;;
       esac ;;
     vhm) tsm_vhm_report ;;
-    update) tsm_update_status ;;
+    update)
+      (($# <= 2)) || return 64
+      case ${2:-} in
+        '') tsm_update_offer manual ;;
+        --check) tsm_update_offer check ;;
+        status) tsm_update_status ;;
+        *) printf '[错误] 用法：tvm update [--check|status]\n' >&2; return 64 ;;
+      esac ;;
     version|--version) tsm_print_version ;;
     help|--help|-h) tsm_usage ;;
     _guard-rollback)

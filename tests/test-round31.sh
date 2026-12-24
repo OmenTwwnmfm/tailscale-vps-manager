@@ -731,7 +731,7 @@ check_contains "C2 数字对账命令" "git rev-list --count" \
   "$r31_maint"
 check_contains "C2 占位作者时点数字" "88" "$r31_maint"
 check_contains "C2 开关名与代码一致" \
-  "TSM_UPDATE_IMPLEMENTED=0" "$(cat scripts/lib/update.sh)"
+  "TSM_UPDATE_IMPLEMENTED=1" "$(cat scripts/lib/update.sh)"
 # allowed-signers 尚不存在的声明与仓库现状一致。
 if [[ ! -e docs/maintainer-allowed-signers ]]; then
   check_contains "C2 signers未落盘声明" "尚无维护者签名钥匙" \

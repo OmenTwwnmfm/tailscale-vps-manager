@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/platform-Ubuntu%20%7C%20Debian-blue)
 ![Management](https://img.shields.io/badge/management-Tailscale-1677ff)
 ![Public apps](https://img.shields.io/badge/public%20apps-Cloudflare%20Tunnel-f38020)
-![Version](https://img.shields.io/badge/version-0.3.0-blue)
+![Version](https://img.shields.io/badge/version-0.3.1-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/OmenTwwnmfm/tailscale-vps-manager/actions/workflows/ci.yml/badge.svg)
 
@@ -23,7 +23,7 @@
 
 `tailscale-vps-manager`（`tvm`）管网络层：管理面（SSH + 1Panel 仪表盘）只走 Tailscale 私人网络（tailnet），对互联网不可见；公开应用走 Cloudflare Tunnel（隧道），同样不开任何入站端口。兄弟项目 vaultwarden-hardening-manager（vhm）管主机层加固，vaultwarden-backup-manager（vbm）管备份；本项目与 vhm 只读联动校验、不改 vhm 配置。
 
-> 状态：**v0.3.0 experimental（首个公开版本，预发布；已做双机自动化测试，真实业务接管验收未完成）**。经多轮深度代码审计修复，轮次与明细见 CHANGELOG。锁网/回滚逻辑已用假执行器、固定样本与双机隔离集成测试验证，但真实 Tailscale 登录确认、systemd timer 实际触发、重启重应用与真实 cloudflared **尚未真机验证**（见「支持矩阵与验证口径」）；首次锁网务必在有救援控制台的机器上、按迁移顺序逐步操作。发布状态与附件见 [v0.3.0 Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.0)，不要把 `main` 当作已验收发布版。
+> 状态：**v0.3.1 experimental（预发布；已有双机自动化测试记录，本次更新器已做 Linux 隔离回归，真实业务接管验收未完成）**。经多轮深度代码审计修复，轮次与明细见 CHANGELOG。锁网/回滚逻辑已用假执行器、固定样本与双机隔离集成测试验证，但真实 Tailscale 登录确认、systemd timer 实际触发、重启重应用与真实 cloudflared **尚未真机验证**（见「支持矩阵与验证口径」）；首次锁网务必在有救援控制台的机器上、按迁移顺序逐步操作。发布状态与附件见 [v0.3.1 Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.1)，不要把 `main` 当作已验收发布版。
 >
 > English summary: [README.en.md](README.en.md)（以中文 README 为准）。安全报告见 [SECURITY.md](SECURITY.md)，贡献见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
@@ -31,9 +31,9 @@
 
 与同系列 vbm/vhm 同一语言：框线分区、状态行常驻顶部、只读与变更分离、两位数编号（一位/两位数等价）。交互终端中进入主菜单、打开功能和返回菜单都会清屏重绘，不再沿着旧输出堆叠菜单；操作结果停留供查看，按回车返回主菜单，输入 `0` 退出。管道输入或重定向输出时不清屏、不额外暂停，保留脚本化行为。
 
-![TVM v0.3.0 主菜单预览（示例状态，从真实菜单代码生成）](docs/menu-preview.svg)
+![TVM 主菜单预览（VERSION 0.3.1，含程序更新入口，示例状态）](docs/menu-preview.svg)
 
-图中为 v0.3.0 experimental 的**示例状态**，不是服务器实测截图。预览由真实菜单渲染代码、`VERSION` 与运行时版本标签自动生成，不读取服务器配置、不执行锁网操作。菜单或版本变更后运行 `python3 tools/generate-menu-preview.py` 更新图片；`python3 -B tools/generate-menu-preview.py --check` 与测试会检查图片是否过期。
+图中为v0.3.1 experimental的**示例状态**，不是服务器实测截图。预览由真实菜单渲染代码、`VERSION` 与运行时版本标签自动生成，不读取服务器配置、不执行锁网操作。菜单或版本变更后运行 `python3 tools/generate-menu-preview.py` 更新图片；`python3 -B tools/generate-menu-preview.py --check` 与测试会检查图片是否过期。
 
 主菜单不再标记“下一步”：未锁网不等于必须重新执行一键配置。状态行仍随 guard 状态变化：pending 时显示回滚倒计时并提示选 [15] 确认；confirmed 时显示后端；状态损坏明说无法判定，不猜未锁。子命令（`status`/`audit`/`lock`/`confirm`/`unlock`/`repair`/`uninstall` 等）与菜单等价，脚本化调用不受编号影响。
 
@@ -59,16 +59,20 @@ sudo env UCF_FORCE_CONFFOLD=1 \
   apt-get -o Dpkg::Options::="--force-confold" install -y \
   git iptables nftables iproute2 util-linux coreutils python3 \
   ca-certificates curl openssh-client diffutils tar gzip findutils grep sed mawk sudo &&
-sudo git clone --branch v0.3.0 https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager &&
-sudo chown -R root:root /opt/tailscale-vps-manager &&
-cd /opt/tailscale-vps-manager &&
-sudo git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-tag v0.3.0 &&
-sudo bash ./run.sh
+TAG=v0.3.1 &&
+STAGE=$(sudo mktemp -d /opt/.tvm-source.XXXXXXXX) &&
+printf 'OmenTwwnmfm ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL05OqbXWnQrGD6ORaR2spqA8Sa55TuQTzm9N+M9AOsE\n' | sudo tee "$STAGE/allowed_signers" >/dev/null &&
+sudo chmod 600 "$STAGE/allowed_signers" &&
+sudo git clone --branch "$TAG" https://github.com/OmenTwwnmfm/tailscale-vps-manager.git "$STAGE/source" &&
+sudo git -C "$STAGE/source" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$STAGE/allowed_signers" verify-tag "$TAG" &&
+sudo test -f "$STAGE/source/scripts/tvm-program.py" &&
+sudo bash "$STAGE/source/run.sh" install /opt/tailscale-vps-manager
+
 ```
 
 > 安装固定的签名 tag，不跟随 `main`。若 Release 或 tag 尚不可用，请等待发布，不要改成跳过验签。签名用于确认来源，不代表实验性版本已完成生产验收；完整核对步骤见「安装」。
 
-命令成功后直接进入 `tvm` 主菜单；任一步失败，不会继续后面的安装步骤。依赖安装自动保留本机已修改的配置（包括 SSH），相当于配置冲突时选择“保留当前版本”；软件包仍可更新，新默认配置中的必要调整应稍后人工核对合并。其他提示不强行代答。root 用户可直接执行上述命令（需已安装 `sudo`），或去掉各条命令开头的 `sudo`。目录已存在时不要删除重装，按「升级」节操作。
+命令成功后直接进入 `tvm` 主菜单；任一步失败，不会继续后面的安装步骤。依赖安装自动保留本机已修改的配置（包括 SSH），相当于配置冲突时选择“保留当前版本”；软件包仍可更新，新默认配置中的必要调整应稍后人工核对合并。其他提示不强行代答。root 用户可直接执行上述命令（需已安装 `sudo`），或去掉各条命令开头的 `sudo`。以上命令同时支持首次安装和已有目录覆盖安装，保留配置与运行数据；已有锁网请先按「升级」节解锁。
 
 ### 第 3 步：跑一键完整配置向导（一路回车）
 
@@ -125,7 +129,7 @@ TVM 使用独立的 Ed25519 SSH 签名公钥，与 VBM、VHM 的钥匙互不通�
 SHA256:SsXM5w5ceggTS2jIItprVFrhQS1RmnO5L0xzSlDmoc8
 ```
 
-安装可信公钥前，请与[维护者主页 TVM 公钥信息](https://github.com/OmenTwwnmfm#tvm-maintainer-signing-key)逐字核对。验证步骤与当前准备状态见[维护者签名说明](docs/维护者签名.md)。已核对 GitHub 账户注册的 Signing Key 与仓库公钥一致。签名自更新尚未启用，升级仍需手动操作。
+安装可信公钥前，请与[维护者主页 TVM 公钥信息](https://github.com/OmenTwwnmfm#tvm-maintainer-signing-key)逐字核对。验证步骤与当前准备状态见[维护者签名说明](docs/维护者签名.md)。已核对 GitHub 账户注册的 Signing Key 与仓库公钥一致。v0.3.1 已实现签名程序更新和保留数据的覆盖安装。详见[程序安装与更新](docs/程序安装与更新.md)。
 
 ## 功能
 
@@ -136,7 +140,7 @@ SHA256:SsXM5w5ceggTS2jIItprVFrhQS1RmnO5L0xzSlDmoc8
 - **vhm 联动校验（只读）**：检测 vhm 安装与版本；校验 sshd 与 1Panel 面板只绑 tailnet；面板经反向代理/隧道/通用转发工具（openresty/nginx/caddy/socat/envoy/kong/apisix/varnish/squid/stunnel/ngrok/cloudflared/pomerium/oauth2-proxy/clash/clash-meta/mihomo/ssh/autossh/nps/npc/ssserver/sslocal/trojan-go/nc 等枚举名单（ssh 指客户端转发监听，sshd/sshd-session 服务端不算））公网或内网非管理网转发时 ss 看不到上游，证据不足报无法判定不报干净；另做面板端口×cloudflared ingress 交叉核对：ingress（含 catch-all/path-only）指向本机/内网/tailnet 主机的实际面板端口、或指向强代理/docker-proxy 本地监听端口（任意绑定类别，链式代理使 loopback 代理公网可达）报警告/无法判定，ingress unix socket 路径含 1panel/1-panel/vaultwarden/bitwarden/vw/bw 身份字样（含缩写 token）同口径警告，配置不可靠解析报无法判定，指向其他公开应用不因 cloudflared 存在本身降级；配置不可读/空/无 ingress 段、顶层 url:/unix-socket:/hostname:/token:/token-file:/warp-routing:（含换行值/flow 顶层/BOM/统一缩进/锚点标签 flow、键前锚点/标签/显式键修饰与转义引号键等形态，无法归类的顶层起始形态一律无法判定，warp 显式关闭除外）与 ingress 并存报无法判定；bastion/socks5/hello-world/quick-tunnel 模式（cmdline flag、配置顶层同名键、ingress service: bastion/socks-proxy、originRequest bastionMode，显式 false 除外）同 --url 报无法判定；配置 mtime 晚于 cloudflared 进程启动（改配置未重启）报无法判定；--help/--version 形态进程不算绑定；environ 不可读报无法判定须 root 重跑；配置路径缺失时先探测已知默认路径集（/etc/cloudflared、~/.cloudflared 等）；运行中 cloudflared 须经 /proc cmdline 绑定到被核对配置（只认 `tunnel … run` 形态且全部进程显式 --config 一致，ingress validate/access 等非 run 子命令、flag 取值位置的 --config 字样不算绑定），--url/--hostname/--unix-socket（含 TUNNEL_URL/TUNNEL_HOSTNAME/TUNNEL_UNIX_SOCKET/TUNNEL_BASTION/TUNNEL_HELLO_WORLD 环境）出现无法判定，token/远程管理、未显式 --config、实际配置不一致或 cmdline 不可读无法判定；进程枚举边界：comm 不可读/为空的进程计数且有运行证据时降级，comm 改成其他可读名字的隧道进程与无关进程不可区分、已有绑定进程承接时并存的改名 token 隧道查不出，hidepid/容器 pid 命名空间下枚举不完整同样查不出，须人工核对，未发现面板分支同样降级，未运行且配置缺失不降级；ingress service 无显式端口按 scheme 补默认端口（http/ws=80、https/wss=443）参与核对；面板已发现合规时另有公网通用运行时（python3/node 等）或未知进程监听同样无法判定（误报取舍：确有独立公开应用时面板项长期注意级）；不合规给修复指引，不代改。
 - **Cloudflare Tunnel 助手**：cloudflared 检测、ingress 配置解析（白名单文法，见下小节：只接受 tvm 生成形态与 Cloudflare 文档标准形态，白名单外一律拒绝并指出行号与改法）；service 主机名含 vaultwarden/bitwarden（含容器名）同样判定 Vaultwarden 经隧道暴露并警告并给出防护清单；无 hostname 的 catch-all/path-only 条目不静默丢弃（指向 Vaultwarden 警告）；裸 hostname: null/~/Null/NULL 按 catch-all 判定，引号 "null" 是字面主机名；锚点/标签 flow 与统一缩进/BOM 等顶层起始形态先分类再判定，无法归类形态报无法判定；service 指向本地/内网形态（localhost、0.0.0.0、inet_aton 十进制/八进制/十六进制回环、IPv4-mapped 回环、host.docker.internal、docker 网关、私网/tailnet 地址、单标签容器短名等）且未配 TSM_VW_PORTS 时仅常见端口 8080 报注意，非 8080 查不出；重复键/tab 缩进等无法可靠解析形态报无法判定；service 无显式端口按 scheme 补默认端口（http/ws=80、https/wss=443）参与 Vaultwarden 判定，显式非法端口/裸 IPv6/tcp 等不补。
 - **tailnet WebDAV 助手**：只绑 tailnet 地址的部署计划文本打印（不执行、不生成文件；地址类别校验，公网地址/facts 畸形拒绝生成；htpasswd 独立目录 /etc/tsm-webdav 750、文件 640 专用组只读（不改 /etc/tailscale-vps-manager 的 root:700，不破坏签名信任检查），默认布局可运行；v6 tailnet 地址方括号形态；状态核对监听进程名；含 systemd 单元示例与 ACL 模板）、通用地址输出、磁盘检查。数据目录内容扫描（敏感子项/符号链接子树）只在 `webdav plan` 与显式 `webdav check` 时做，配置校验只查词法 denylist 与信任，数据正常增长不砖 status/audit/confirm；扫描有超时与清单上限，超限 fail-closed。Tailscale 体检降级（离线/无 tailnet 地址/密钥过期未关闭）退出码非零。
-- **签名自更新骨架**：默认开、信任文件源码树外；维护者公钥与签名切换点已登记，更新执行流程尚未实现，仍未启用（见 `docs/维护者签名.md`），升级走手动流程（见「升级」）。
+- **签名程序更新**：启动检查、yes 更新 / 0 跳过，维护菜单 [07] 可手动更新；源码树外信任文件、固定切换点与完整签名链校验，配置与运行数据保留。从旧版本迁移的方法见「升级」。
 
 
 ### Tunnel 配置白名单文法
@@ -185,7 +189,7 @@ tvm 自动改/审计 cloudflared 配置（`tunnel ingress-add`/`ingress-remove`/
 
 前置：救援控制台/VNC 已验证能进（Tailscale 未装/未登录可用配置向导完成，见「配置向导」；锁网前仍须节点已关密钥过期、能经 tailnet SSH 登录）；有 `sudo`（或以 root shell 执行并去掉命令中的 `sudo` 前缀）。仓库必须放在 root 所有、他人不可写的路径下（安装器会拒绝从普通用户可写目录以 root 运行，防脚本被替换提权）。
 
-> 以下固定安装 `v0.3.0` 签名版本，发布状态以 [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.0) 为准。克隆 `main` 属开发试用；签名发布不等于完成真实业务验收，勿直接上生产锁网。
+> 以下固定安装 `v0.3.1` 签名版本，发布状态以 [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.1) 为准。克隆 `main` 属开发试用；签名发布不等于完成真实业务验收，勿直接上生产锁网。
 
 ```bash
 # 0. 安装依赖（Ubuntu/Debian 口径；其他发行版包名自理）
@@ -198,29 +202,19 @@ sudo env UCF_FORCE_CONFFOLD=1 \
   ca-certificates curl openssh-client diffutils tar gzip findutils grep sed mawk sudo
 # systemd 与 openssh-server 为旅程前提（无则先装）；cloudflared、rclone+apache2-utils 仅对应功能可选
 
-# 1. 克隆发布 tag 到 /opt 并收紧属主与权限
-#    （/opt/tailscale-vps-manager 已存在时先确认是旧安装，走「升级」节，不要覆盖克隆）
-sudo git clone --branch v0.3.0 https://github.com/OmenTwwnmfm/tailscale-vps-manager.git /opt/tailscale-vps-manager
-sudo chown -R root:root /opt/tailscale-vps-manager
-sudo find /opt/tailscale-vps-manager -type d -exec chmod 755 {} +
-cd /opt/tailscale-vps-manager
-# 验签（完整照做流程见下「下载附件时如何校验并安装」）：
-# 先看仓库内公钥指纹，与维护者 GitHub 主页
-# （https://github.com/OmenTwwnmfm）公布的指纹逐字核对一致，
-# 再验 tag 签名；任一不一致立即停，不要继续安装。
-ssh-keygen -lf docs/maintainer-signing.pub
-# 输出形如：256 SHA256:<指纹> <注释> (ED25519)
-sudo git -c gpg.ssh.allowedSignersFile=docs/maintainer-allowed-signers verify-tag v0.3.0
-# 成功输出形如：Good "git" signature for <维护者标识> with ED25519 key SHA256:<同一指纹>
+# 1. 从 root 私有暂存目录验签并安装（已有目录也可使用）
+TAG=v0.3.1 &&
+STAGE=$(sudo mktemp -d /opt/.tvm-source.XXXXXXXX) &&
+printf 'OmenTwwnmfm ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL05OqbXWnQrGD6ORaR2spqA8Sa55TuQTzm9N+M9AOsE\n' | sudo tee "$STAGE/allowed_signers" >/dev/null &&
+sudo chmod 600 "$STAGE/allowed_signers" &&
+sudo git clone --branch "$TAG" https://github.com/OmenTwwnmfm/tailscale-vps-manager.git "$STAGE/source" &&
+sudo git -C "$STAGE/source" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$STAGE/allowed_signers" verify-tag "$TAG" &&
+sudo test -f "$STAGE/source/scripts/tvm-program.py" &&
+sudo bash "$STAGE/source/run.sh" install /opt/tailscale-vps-manager
 
-# 2. 配置（可选；不复制则用默认值）
-sudo install -d -m 700 /etc/tailscale-vps-manager
-sudo install -m 600 scripts/tvm.conf.example /etc/tailscale-vps-manager/tvm.conf
-sudoedit /etc/tailscale-vps-manager/tvm.conf   # 按需改后端、确认窗口等
-
-# 3. 安装全局命令 tvm（同时做路径信任检查）
-sudo bash ./run.sh help
 ```
+
+可选配置：安装器保留现有配置。仅在 /etc/tailscale-vps-manager/tvm.conf 和旧版 tsm.conf 都不存在、且需要自定义时，参照 /opt/tailscale-vps-manager/scripts/tvm.conf.example 创建配置；已有配置直接用 sudoedit 编辑。
 
 #### 第 4 步：sshd 改绑 tailnet（锁网前必做，不要跳）
 
@@ -284,10 +278,10 @@ sudo tvm audit        # 复核零公网暴露，再从外部端口扫描验一�
 
 ### 下载附件时如何校验并安装（照做）
 
-从 GitHub Release 下载附件安装时，按下面顺序走完再以 root 运行任何脚本。把 `TAG` 换成实际发布 tag（如 `v0.3.0`）：
+从 GitHub Release 下载附件安装时，按下面顺序走完再以 root 运行任何脚本。把 `TAG` 换成实际发布 tag（如 `v0.3.1`）：
 
 ```bash
-TAG=v0.3.0
+TAG=v0.3.1
 mkdir -p ~/tvm-download && cd ~/tvm-download
 
 # 1. 下载附件与校验和（zip 与 tarball 二选一，下例用 tarball）
@@ -376,7 +370,7 @@ sudo tvm status
 - 外部端口扫描复核零公网暴露；
 - 真实 cloudflared 隧道状态与 ingress 实际路由；
 - 配置向导真机全程：真实 Tailscale/cloudflared 安装、真实浏览器授权登录、reauth 实际中断时长、tailscaled/cloudflared 真实服务行为、sshd 真机改绑与新会话实测、1Panel 实际绑定操作、Tunnel 真实连通与 DNS 路由（向导逻辑以 stub fixture 覆盖，未真机验证）；
-- 签名自更新（维护者公钥与签名切换点已登记，更新执行流程尚未实现，仍未启用）；
+- 签名程序更新：启动检查、yes 更新 / 0 跳过，菜单 [07] 手动更新，保留配置与数据；
 - poison 场景维持出口 A：systemd 配置被毒化时 confirm 被拒绝，本次只能试运行到确认窗口到期自动回滚，清除毒化后重新 lock 才能生效。
 
 ## 迁移顺序（单台 VPS 从现状到零端口）
@@ -443,7 +437,9 @@ sudo tvm tailscale install    # Tailscale 安装/登录配置（菜单 [09]）
 sudo tvm tunnel ingress-add app.example.com 8080  # 公开应用接入
 sudo tvm webdav plan          # WebDAV 部署计划
 sudo tvm webdav check         # 显式 WebDAV 数据目录检查（词法+信任+内容扫描，只读）
-sudo tvm update               # 签名自更新状态（未启用时明确报告，见「升级」）
+sudo tvm update               # 检查签名发布版，yes 更新 / 0 跳过
+sudo tvm update --check       # 只检查，不替换
+sudo tvm update status        # 查看本地信任状态，不联网
 sudo tvm uninstall            # 卸载（先 unlock，清单式清理，见「卸载」）
 ```
 
@@ -461,7 +457,7 @@ sudo tvm uninstall            # 卸载（先 unlock，清单式清理，见「�
 
 已有安装更新仓库后执行 `sudo bash ./run.sh help`，即可安装 `/usr/local/bin/tvm`。主入口和公共库分别为 `scripts/tvm-manager.sh`、`scripts/tvm-common.sh`；旧 `scripts/tsm-manager.sh` 保留为受信任转发入口，供旧快捷命令及已安装的回滚服务继续调用。安装器不删除已有 `tsm` 命令；systemd 单元、防火墙表链、状态目录及 WebDAV 用户/数据目录名称保持兼容。
 
-依赖：bash、iptables 与 nftables 工具（锁网/解锁/审计需双后端都可核查，见上）、iproute2（ss/ip）、util-linux（flock）、coreutils（timeout/mktemp/stat/realpath/sha256sum）、grep/sed/awk/findutils；git 仅安装/手动升级用、非运行时依赖；systemd 为回滚计时与跨重启重应用的推荐依赖（无 systemd 降级 nohup 并警告不跨重启）；Tailscale 客户端为管理通道前提；cloudflared、rclone + htpasswd（apache2-utils）仅对应功能需要时安装。**python3 为锁网硬依赖**（解析 Tailscale 状态的 online/密钥过期，缺失时锁前明确报缺依赖；nft JSON 交叉校验同样依赖 python3，缺失时 nft 审计/lock_intact fail-closed）；状态/快照 fsync 优先 python3，无 python3 时退化为 `sync`，两者皆无时状态写入失败、拒绝锁网。
+依赖：bash、iptables 与 nftables 工具（锁网/解锁/审计需双后端都可核查，见上）、iproute2（ss/ip）、util-linux（flock）、coreutils（timeout/mktemp/stat/realpath/sha256sum）、grep/sed/awk/findutils；git 与 ssh-keygen 用于安装和签名更新；其他本地功能不依赖联网检查；systemd 为回滚计时与跨重启重应用的推荐依赖（无 systemd 降级 nohup 并警告不跨重启）；Tailscale 客户端为管理通道前提；cloudflared、rclone + htpasswd（apache2-utils）仅对应功能需要时安装。**python3 为锁网硬依赖**（解析 Tailscale 状态的 online/密钥过期，缺失时锁前明确报缺依赖；nft JSON 交叉校验同样依赖 python3，缺失时 nft 审计/lock_intact fail-closed）；状态/快照 fsync 优先 python3，无 python3 时退化为 `sync`，两者皆无时状态写入失败、拒绝锁网。
 
 ## 开发
 
@@ -476,48 +472,11 @@ shellcheck -x --source-path=scripts --severity=warning \
 
 ## 升级
 
-签名自更新尚未启用（维护者公钥与签名切换点已登记，更新执行流程尚未实现，`tvm update` 只报告状态），升级走手动流程：
+v0.3.1 支持覆盖已有目录且保留数据：从独立的已验签源码目录运行 `sudo bash ./run.sh install /opt/tailscale-vps-manager`。没有标签、没有 `.git` 的旧目录也可覆盖安装，具体命令和数据范围见[程序安装与更新](docs/程序安装与更新.md)。
 
-```bash
-# 1. 先确认当前状态：pending/confirmed 时不要直接覆盖脚本（见下方热替换警告）
-sudo tvm status
-sudo tvm audit
+升级到 v0.3.1 或更新的签名版本后，交互终端执行 `tvm` / `tvm menu` 会自动检查官方签名发布标签，核对 tag 和完整提交签名链；输入 `yes` 才替换程序，输入 `0` 跳过进入控制台。菜单维护区 `[07]` 或 `tvm update` 可手动检查；`tvm update --check` 仅检查，`tvm update status` 查看本地信任状态。网络或验签失败不阻断本地菜单。配置、状态、快照、日志、业务数据和额外文件保留；程序同名本地修改会覆盖并备份。pending / confirmed 等锁网状态拒绝替换，先解锁再更新。
 
-# 2. 拉取新版本 tag 并先验签后 checkout（信任链不能断在
-#    checkout 前：未验签的代码不落盘执行）。或下载 Release
-#    附件，按「下载附件时如何校验并安装」做 sha256 与签名
-#    tag 双渠道核对后解压到新目录。
-cd /opt/tailscale-vps-manager
-TAG=<新版本 tag>                    # 不要在生产机上直接跟 main
-sudo git fetch --tags
-# 从目标 tag 取出公钥与 allowed-signers 到临时文件核对：
-# 仓库内文件本身不是信任根，指纹必须与维护者 GitHub 主页
-# （https://github.com/OmenTwwnmfm）公布的指纹逐字一致，
-# 不一致立即停，不要 checkout、不要继续升级。
-sudo git show "$TAG:docs/maintainer-signing.pub" > /tmp/tvm-maintainer-signing.pub
-sudo git show "$TAG:docs/maintainer-allowed-signers" > /tmp/tvm-allowed-signers
-ssh-keygen -lf /tmp/tvm-maintainer-signing.pub
-# 输出形如：256 SHA256:<指纹> <注释> (ED25519)，须与主页一致
-sudo git -c gpg.ssh.allowedSignersFile=/tmp/tvm-allowed-signers verify-tag "$TAG"
-# 成功输出形如：Good "git" signature for <维护者标识> with ED25519 key SHA256:<同一指纹>
-# 验签通过且指纹双渠道一致后才切换到新版本：
-sudo git checkout "$TAG"
-
-# 3. 把已验签树内的 allowed-signers 落盘为用户侧信任文件
-#    （源码树外，root:600、父目录 root:700、非符号链接）。
-#    签名自更新启用后 tvm update 只认这份；不落盘会报
-#    「信任文件缺失」。永不自动用未验签目标树的文件替换它，
-#    换钥匙时同样先双渠道核对新指纹再手动更新。
-sudo install -d -m 700 /etc/tailscale-vps-manager
-sudo install -m 600 docs/maintainer-allowed-signers \
-  /etc/tailscale-vps-manager/allowed_signers
-
-# 4. 重新安装全局命令并复核
-sudo bash ./run.sh help
-sudo tvm status
-sudo tvm audit
-sudo tvm update    # 报告签名自更新状态（未启用时明说，不假装已签名）
-```
+**从 v0.3.0 或更早版本迁移**：先解锁，再执行本页安装命令或[覆盖安装流程](docs/程序安装与更新.md)。完成这一次迁移后即可使用启动提示和菜单 [07] 更新。旧标签保持不变。
 
 **热替换警告**：处于 pending（确认窗口内）或 confirmed（已锁定）状态时，**禁止直接覆盖/更新脚本**。回滚计时、开机 unit 与已安装入口都指向当前脚本路径，窗口内换脚本可能让回滚/重应用执行到半新半旧的代码，confirmed 状态下换脚本则让开机重应用的规则逻辑与快照口径脱节。正确顺序：先 `sudo tvm unlock`（或等确认窗口到期自动回滚）→ 升级 → 重新 `sudo tvm lock --dry-run` 核对 → `sudo tvm lock` → 经 tailnet 新连接 `confirm`。升级前留一份旧目录或记下旧 tag，出问题可退回旧版再 unlock。
 

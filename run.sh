@@ -456,6 +456,10 @@ case $REPO_DIR in
     exit 1
     ;;
 esac
+if [[ ${1:-} == install ]]; then
+  (($# <= 2)) || { echo '[错误] 用法：bash ./run.sh install [目标目录]' >&2; exit 64; }
+  exec /bin/bash --posix "$REPO_DIR/scripts/tvm-manager.sh" _program-install "${2:-/opt/tailscale-vps-manager}"
+fi
 install -d -m 755 /usr/local/bin
 install -d -m 700 /etc/tailscale-vps-manager /var/lib/tailscale-vps-manager
 BIN_TMP=$(mktemp /usr/local/bin/.tvm.XXXXXX)

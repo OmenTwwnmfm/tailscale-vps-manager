@@ -18,7 +18,7 @@ TSM_CLOUDFLARED_CONF=/etc/cloudflared/config.yml
 # Vaultwarden 本地端口（空格分隔），用于隧道暴露检测；留空则只按域名判断
 TSM_VW_PORTS=""
 
-# 签名自更新：1=要求签名（默认），0=关闭（仅临时排错）
+# 签名程序更新：1=启用且必须验签（默认），0=停用更新；不允许免签更新
 TSM_UPDATE_REQUIRE_SIGNED=1
 
 # SSH 端口（白名单校验与管理通道保护用）

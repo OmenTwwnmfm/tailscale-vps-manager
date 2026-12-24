@@ -65,7 +65,7 @@ check "conf 超时" 300 "$TSM_GUARD_TIMEOUT"
 check "conf 端口去引号" 9090 "$TSM_WEBDAV_PORT"
 check "conf 未知键不注入" "" "${EVIL_KEY:-}"
 
-# --- update 骨架：未启用必须明说 ---
+# --- update 缺少信任配置：未启用必须明说 ---
 output_text=$(tsm_update_status || true)
 case $output_text in
   *未启用*) echo "ok - update 未启用明说" ;;
@@ -456,7 +456,7 @@ check "低危 WebDAV 进程未知 rc 非零" 1 "$rc"
 case $out_wd_proc in *"无法核实"*) check "低危 WebDAV 进程未知明说无法核实" 1 1 ;; *) check "低危 WebDAV 进程未知明说无法核实" 1 0 ;; esac
 TSM_WEBDAV_DIR=/srv/tsm-webdav
 
-# --- 第八轮低危：update 填 cutover 后不假报已启用 ---
+# --- update 状态：无效公钥/切换点不假报已启用，真实公钥可用 ---
 mkdir -p "$TSM_STATE/trust"
 chmod 700 "$TSM_STATE/trust"
 printf 'maintainer ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyMaterialForUnitTestOnly0000000000 tsm-maintainer\n' \
@@ -467,22 +467,24 @@ TSM_TRUST_FILE=$TSM_STATE/trust/allowed_signers
 TSM_UPDATE_CUTOVER=$(printf 'a%.0s' $(seq 40))
 TSM_UPDATE_REQUIRE_SIGNED=1
 rc=0; out_upd=$(tsm_update_status 2>&1) || rc=$?
-check "低危 update 填 cutover 骨架 rc 非零" 1 "$rc"
-case $out_upd in *"状态：未启用"*) check "低危 update 填 cutover 明说未启用" 1 1 ;; *) check "低危 update 填 cutover 明说未启用" 1 0 ;; esac
+check "低危 update 无效公钥 rc 非零" 1 "$rc"
+case $out_upd in *"状态：未启用"*) check "低危 update 无效公钥明说未启用" 1 1 ;; *) check "低危 update 无效公钥明说未启用" 1 0 ;; esac
 case $out_upd in *"状态：已启用"*) check "低危 update 不假报已启用" 1 0 ;; *) check "低危 update 不假报已启用" 1 1 ;; esac
 : >"$TSM_TRUST_FILE"
 chmod 600 "$TSM_TRUST_FILE"
 rc=0; out_upd=$(tsm_update_status 2>&1) || rc=$?
 check "低危 update 信任文件无公钥 rc 非零" 1 "$rc"
 case $out_upd in *"状态：未启用"*"无签名公钥"*) check "低危 update 无公钥明说未启用" 1 1 ;; *) check "低危 update 无公钥明说未启用" 1 0 ;; esac
-printf 'maintainer ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyMaterialForUnitTestOnly0000000000 tsm-maintainer\n' \
-  >"$TSM_TRUST_FILE"
+cat docs/maintainer-allowed-signers >"$TSM_TRUST_FILE"
 chmod 600 "$TSM_TRUST_FILE"
 TSM_UPDATE_CUTOVER=abc
 rc=0; out_upd=$(tsm_update_status 2>&1) || rc=$?
 check "低危 update cutover 格式无效 rc 非零" 1 "$rc"
 case $out_upd in *"状态：未启用"*) check "低危 update cutover 无效明说未启用" 1 1 ;; *) check "低危 update cutover 无效明说未启用" 1 0 ;; esac
 TSM_UPDATE_CUTOVER=$(printf 'a%.0s' $(seq 40))
+rc=0; out_upd=$(tsm_update_status 2>&1) || rc=$?
+check "update 真实公钥和切换点状态可用" 0 "$rc"
+case $out_upd in *"状态：已启用"*) check "update 状态提示 yes/0" 1 1 ;; *) check "update 状态提示 yes/0" 1 0 ;; esac
 TSM_UPDATE_REQUIRE_SIGNED=0
 rc=0; out_upd=$(tsm_update_status 2>&1) || rc=$?
 check "低危 update 签名校验关闭 rc 非零" 1 "$rc"
