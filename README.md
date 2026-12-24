@@ -332,20 +332,21 @@ diff <(cd ~/tvm-verify && find . -path ./.git -prune -o -type f -perm /111 -prin
      <(cd "tailscale-vps-manager-$TAG" && find . -type f -perm /111 -print | sort)
 # 无输出 = 可执行位一致；不一致立即停。
 
-# 6. 安装到 /opt 并收紧属主与权限（已存在旧安装时走「升级」节，
-#    不要直接覆盖；pending/confirmed 状态下禁止热替换，见「升级」）
-sudo install -d -m 755 /opt/tailscale-vps-manager
-sudo cp -a "tailscale-vps-manager-$TAG/." /opt/tailscale-vps-manager/
-sudo chown -R root:root /opt/tailscale-vps-manager
-sudo chmod -R go-w /opt/tailscale-vps-manager
-sudo find /opt/tailscale-vps-manager -type d -exec chmod 755 {} +
-
-# 7. 配置与安装全局命令，然后回到安装节第 4 步（sshd 改绑）与第 5 步首次流程
-sudo install -d -m 700 /etc/tailscale-vps-manager
-sudo install -m 600 /opt/tailscale-vps-manager/scripts/tvm.conf.example /etc/tailscale-vps-manager/tvm.conf
-cd /opt/tailscale-vps-manager
-sudo bash ./run.sh help
-sudo tvm status
+# 6. 本附件复制流程仅用于首次安装；已有目录请用上方独立安装器。
+#    pending/confirmed 状态下先按「升级」节解锁。
+if sudo test -e /opt/tailscale-vps-manager || sudo test -L /opt/tailscale-vps-manager; then
+  echo '[停止] 安装目录已存在，请使用上方保留数据的独立安装器。' >&2
+else
+  sudo install -d -m 755 /opt/tailscale-vps-manager &&
+  sudo cp -a "tailscale-vps-manager-$TAG/." /opt/tailscale-vps-manager/ &&
+  sudo chown -R root:root /opt/tailscale-vps-manager &&
+  sudo chmod -R go-w /opt/tailscale-vps-manager &&
+  sudo find /opt/tailscale-vps-manager -type d -exec chmod 755 {} + &&
+  sudo bash /opt/tailscale-vps-manager/run.sh help &&
+  sudo tvm status
+fi
+# 7. 配置为可选项，按上方安装节说明创建或编辑；不覆盖已有配置。
+#    然后继续安装节第 4 步（sshd 改绑）与第 5 步首次流程。
 ```
 
 附件只从对应的 GitHub Release 获取，并完成上述哈希、签名 tag 与源码树比对；不要下载来历不明的附件以 root 运行。Release 尚不可用时请等待发布，不能用 `main` 开发快照冒充发布附件。

@@ -144,14 +144,22 @@ diff <(cd ~/tvm-verify && find . -path ./.git -prune -o -type f -perm /111 -prin
      <(cd "tailscale-vps-manager-$TAG" && find . -type f -perm /111 -print | sort)
 # No output = executable-bit sets match. Any mismatch: stop.
 
-sudo install -d -m 755 /opt/tailscale-vps-manager
-sudo cp -a "tailscale-vps-manager-$TAG/." /opt/tailscale-vps-manager/
-sudo chown -R root:root /opt/tailscale-vps-manager
-sudo chmod -R go-w /opt/tailscale-vps-manager
-sudo find /opt/tailscale-vps-manager -type d -exec chmod 755 {} +
-sudo install -d -m 700 /etc/tailscale-vps-manager
-sudo install -m 600 /opt/tailscale-vps-manager/scripts/tvm.conf.example /etc/tailscale-vps-manager/tvm.conf
-cd /opt/tailscale-vps-manager && sudo bash ./run.sh help && sudo tvm status
+# This asset-copy flow is for a first install only. For an existing
+# directory, use the data-preserving standalone installer above.
+# Unlock pending/confirmed guards before installation (see Upgrading).
+if sudo test -e /opt/tailscale-vps-manager || sudo test -L /opt/tailscale-vps-manager; then
+  echo '[Stopped] Install directory exists; use the standalone installer above.' >&2
+else
+  sudo install -d -m 755 /opt/tailscale-vps-manager &&
+  sudo cp -a "tailscale-vps-manager-$TAG/." /opt/tailscale-vps-manager/ &&
+  sudo chown -R root:root /opt/tailscale-vps-manager &&
+  sudo chmod -R go-w /opt/tailscale-vps-manager &&
+  sudo find /opt/tailscale-vps-manager -type d -exec chmod 755 {} + &&
+  sudo bash /opt/tailscale-vps-manager/run.sh help &&
+  sudo tvm status
+fi
+# Configuration is optional; follow the instructions above to create or
+# edit it. Existing configuration is preserved.
 ```
 
 Download assets only from the matching GitHub Release and complete the hash, signed-tag and source-tree checks above. If the release is unavailable, wait; a `main` snapshot is not a release asset. Do not run assets of unknown origin as root. Never overwrite scripts while pending/confirmed (see Safety boundaries). Then continue with step 2 (rebinding) and step 3 (first lock) below.
