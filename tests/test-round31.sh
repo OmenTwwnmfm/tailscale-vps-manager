@@ -677,39 +677,51 @@ check "B1 ipt hold-fwd缺established重建" rebuild \
      "$(r31_del "$r31_hold_fwd" 'conntrack')")"
 
 # --- C1 升级验签旅程与英文救援/升级 ---
-r31_upgrade_zh=$(awk '/^## 升级/,/^## 卸载/' README.md)
-check_contains "C1 中文升级含verify-tag" "verify-tag" \
-  "$r31_upgrade_zh"
-check_contains "C1 中文升级含指纹核对" "ssh-keygen -lf" \
-  "$r31_upgrade_zh"
-check_contains "C1 中文升级含allowed_signers落盘" \
-  "/etc/tailscale-vps-manager/allowed_signers" \
-  "$r31_upgrade_zh"
-check_contains "C1 中文升级落盘权限600" "install -m 600" \
-  "$r31_upgrade_zh"
-# 顺序：verify-tag 必须在 checkout 之前。
-r31_vpos=$(printf '%s\n' "$r31_upgrade_zh" | \
-  grep -n 'verify-tag' | head -1 | cut -d: -f1)
-r31_cpos=$(printf '%s\n' "$r31_upgrade_zh" | \
-  grep -n 'git checkout' | head -1 | cut -d: -f1)
-if [[ -n $r31_vpos && -n $r31_cpos ]] && \
-   ((r31_vpos < r31_cpos)); then
-  echo "ok - C1 中文升级先验签后checkout"
-else
-  echo "FAIL - C1 中文升级先验签后checkout: verify=$r31_vpos checkout=$r31_cpos"
-  fail=1
-fi
-r31_upgrade_en=$(awk '/^## Upgrade/,/^## Support matrix/' \
-  README.en.md)
-check_contains "C1 英文升级节存在含verify-tag" \
-  "verify-tag" "$r31_upgrade_en"
-check_contains "C1 英文升级含指纹核对" "ssh-keygen -lf" \
-  "$r31_upgrade_en"
-check_contains "C1 英文升级含allowed_signers落盘" \
-  "/etc/tailscale-vps-manager/allowed_signers" \
-  "$r31_upgrade_en"
-check_contains "C1 英文升级含checkout命令块" \
-  "git checkout" "$r31_upgrade_en"
+# v0.3.1 起，旧安装经独立暂存目录验签后调用新安装器，
+# 不再执行旧的原目录 Git 切换或覆盖安装侧信任文件。
+r31_signer=$(cat docs/maintainer-allowed-signers)
+r31_fingerprint=$(ssh-keygen -lf docs/maintainer-signing.pub | awk '{print $2}')
+for r31_readme_path in README.md README.en.md; do
+  r31_readme=$(cat "$r31_readme_path")
+  if [[ $r31_readme_path == README.md ]]; then
+    r31_lang=中文
+    r31_install=$(awk '/^### 第 2 步：/,/^### 第 3 步：/' "$r31_readme_path")
+    r31_upgrade=$(awk '/^## 升级/,/^## 卸载/' "$r31_readme_path")
+  else
+    r31_lang=英文
+    r31_install=$(awk '/^## Install /,/^### Step 1 alternative:/' "$r31_readme_path")
+    r31_upgrade=$(awk '/^## Upgrade/,/^## Support matrix/' "$r31_readme_path")
+  fi
+  check_contains "C1 ${r31_lang}升级使用独立安装器" \
+    'install /opt/tailscale-vps-manager' "$r31_upgrade"
+  check_contains "C1 ${r31_lang}升级链接完整迁移旅程" \
+    'docs/程序安装与更新.md' "$r31_upgrade"
+  check_contains "C1 ${r31_lang}公开指纹与公钥一致" "$r31_fingerprint" "$r31_readme"
+  check_contains "C1 ${r31_lang}安装固定维护者公钥" "$r31_signer" "$r31_install"
+  check_contains "C1 ${r31_lang}使用root私有暂存目录" \
+    'STAGE=$(sudo mktemp -d /opt/.tvm-source.XXXXXXXX)' "$r31_install"
+  check_contains "C1 ${r31_lang}暂存信任文件权限600" \
+    'sudo chmod 600 "$STAGE/allowed_signers"' "$r31_install"
+  check_contains "C1 ${r31_lang}用源码树外的公钥验签" \
+    'gpg.ssh.allowedSignersFile="$STAGE/allowed_signers"' "$r31_install"
+  check_contains "C1 ${r31_lang}独立源码安装到已有目录" \
+    'sudo bash "$STAGE/source/run.sh" install /opt/tailscale-vps-manager' "$r31_install"
+  r31_vpos=$(printf '%s\n' "$r31_install" | \
+    grep -nF 'verify-tag "$TAG" &&' | head -1 | cut -d: -f1)
+  r31_ipos=$(printf '%s\n' "$r31_install" | \
+    grep -nF 'sudo bash "$STAGE/source/run.sh" install ' | head -1 | cut -d: -f1)
+  if [[ -n $r31_vpos && -n $r31_ipos ]] && ((r31_vpos < r31_ipos)); then
+    echo "ok - C1 ${r31_lang}先验签后执行安装器"
+  else
+    echo "FAIL - C1 ${r31_lang}先验签后执行安装器: verify=$r31_vpos install=$r31_ipos"
+    fail=1
+  fi
+done
+r31_program_doc=$(cat docs/程序安装与更新.md)
+check_contains "C1 安装侧信任文件位于源码树外" \
+  '/etc/tailscale-vps-manager/allowed_signers' "$r31_program_doc"
+check_contains "C1 迁移不替换已有信任文件" \
+  '不会自动替换已有信任文件' "$r31_program_doc"
 check_contains "C1 英文救援含手动iptables恢复" \
   "iptables -P INPUT ACCEPT" "$(cat README.en.md)"
 check_contains "C1 英文救援含ip6tables同口径" \

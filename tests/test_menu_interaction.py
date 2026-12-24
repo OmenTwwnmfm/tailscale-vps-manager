@@ -236,7 +236,11 @@ class InstallationCommandTests(unittest.TestCase):
                         "coreutils", "python3", "ca-certificates", "curl", "openssh-client",
                         "diffutils", "tar", "gzip", "findutils", "grep", "sed", "mawk", "sudo"):
             self.assertRegex(self.command, rf"\b{re.escape(package)}\b")
-        self.assertTrue(self.command.rstrip().endswith("sudo bash ./run.sh"))
+        self.assertTrue(self.command.rstrip().endswith(
+            'sudo bash "$STAGE/source/run.sh" install /opt/tailscale-vps-manager',
+        ))
+        self.assertIn('STAGE=$(sudo mktemp -d /opt/.tvm-source.XXXXXXXX)', self.command)
+        self.assertIn('gpg.ssh.allowedSignersFile="$STAGE/allowed_signers"', self.command)
         result = subprocess.run(
             [BASH, "-n"], input=self.command, capture_output=True, encoding="utf-8", timeout=5,
         )
@@ -265,6 +269,42 @@ sudo() {
         self.assertIn("UCF_FORCE_CONFFOLD=1\n", result.stdout)
         self.assertIn("Dpkg::Options::=--force-confold\n", result.stdout)
         self.assertNotIn("clone", result.stdout)
+
+    def run_staged_install(self, verify_status):
+        script = r"""
+sudo() {
+  case $1 in
+    apt-get|env|chmod|test) return 0 ;;
+    mktemp) printf '/opt/.tvm-source.test\n' ;;
+    tee) cat >/dev/null ;;
+    git)
+      if [[ $2 == clone ]]; then
+        printf 'CLONE\n'
+      elif [[ ${*: -2:1} == verify-tag ]]; then
+        printf 'VERIFY\n'
+        return "$TVM_TEST_VERIFY_STATUS"
+      else
+        return 80
+      fi ;;
+    bash) printf 'INSTALL\n' ;;
+    *) return 81 ;;
+  esac
+}
+""" + self.command
+        return subprocess.run(
+            [BASH, "-c", script], capture_output=True, encoding="utf-8", timeout=5,
+            env={**os.environ, "TVM_TEST_VERIFY_STATUS": str(verify_status)},
+        )
+
+    def test_signature_failure_stops_before_installer(self):
+        result = self.run_staged_install(79)
+        self.assertEqual(result.returncode, 79, result.stderr)
+        self.assertEqual(result.stdout, "CLONE\nVERIFY\n")
+
+    def test_verified_source_is_installed_after_signature_check(self):
+        result = self.run_staged_install(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "CLONE\nVERIFY\nINSTALL\n")
 
 
 if __name__ == "__main__":
