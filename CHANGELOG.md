@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.2 — experimental
+
+- 覆盖安装和更新按 Git 历史核对旧程序清单。确认后根据已验签提交重新计算安装计划，检查内容、权限、退役路径和运行数据冲突，直接写入核验过的内容。
+- 批量读取 Git 文件对象，减少按文件启动 Git 的开销。旧程序仍保留在相邻备份目录中。
+- 收紧 43 个测试文件的通过下限、失败判定与跳过规则。补充清单异常、确认期间变化、写入恢复及测试调度器回归，隔离宿主配置对样本的影响。
+- 更新中英文安装说明及菜单预览。测试结果与附件见 [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.2)。真实 Tailscale 登录与新 SSH 确认、ssh.socket 改绑、systemd 定时触发、重启恢复、Docker 重启规则、真实 cloudflared 和外部网络验收仍未完成。
+
 ## v0.3.1 — experimental
 
 签名程序更新与保留数据的覆盖安装版本；继续标记为 experimental/预发布。发布状态与附件以 [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.1) 为准。

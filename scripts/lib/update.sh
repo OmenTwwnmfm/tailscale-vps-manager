@@ -8,7 +8,7 @@ TSM_UPDATE_WORK="" TSM_UPDATE_TARGET="" TSM_UPDATE_TAG=""
 TSM_UPDATE_TRUST_HASH="" TSM_UPDATE_PROGRAM_HASH=""
 
 tsm_update_git() {
-  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 \
     git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
     -c credential.helper= -c core.askPass=false \
     -c protocol.ext.allow=never -c protocol.file.allow=never \
@@ -120,6 +120,7 @@ tsm_update_guard_ok() {
 
 tsm_update_protected_apply() { # 目标目录
   tsm_update_helper apply --target "$1" --stage "$TSM_UPDATE_WORK" \
+    --commit "$TSM_UPDATE_TARGET" --tag "$TSM_UPDATE_TAG" \
     --protect "$TSM_STATE" --protect "$TSM_CONF" --protect "$TSM_LOG" \
     --protect "$TSM_GUARD_STATE" --protect "$TSM_FW_SNAPSHOT" \
     --protect "$TSM_LOCK" --protect "$TSM_TRUST_FILE" \

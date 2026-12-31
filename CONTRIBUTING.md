@@ -30,7 +30,7 @@ TVM_REPORT_DIR=test-results bash tests/check.sh --full
 
 每个文件开始时立即显示名称，每 30 秒输出完成文件数、累计通过断言数和已用时间；结束时报告逐文件耗时。设置 `TVM_REPORT_DIR` 可保留独立运行目录中的逐文件日志和 `results.tsv`，默认临时日志自动清理。CI 与发布流程保留报告 7 天，并把逐文件耗时和结果写入 GitHub Actions Summary；同一 PR 的新运行会取消旧运行，main 推送的签名检查逐次保留。报告可能包含测试环境输出，分享前先脱敏。
 
-此前串行执行在 GitHub 托管 runner 上约需 40-60 分钟（环境相关），并行执行后的耗时待 Linux 完整测试确认，CI 超时上限仍为 90 分钟。断言数随环境变化（root/普通用户、是否有 tailscale 等会影响 skip 数），报告结果时请注明环境与 skip 数，不要只报「通过」。
+全套至少运行 43 个登记文件并通过 9600 条断言，每个文件还须达到 `tests/check.sh` 中各自的下限。普通用户不允许跳过。root 仅允许 `test-config-parse.sh` 中两个 `chmod 000` 不可读样本各跳过一次。`TVM_MIN_OK` 和 `TVM_MAX_SKIP` 只能收紧要求。新增测试文件时请登记下限，报告时注明执行身份、逐文件退出码、失败和跳过原因。
 
 只改文档时可不跑全套，但 PR 里要明说未跑及原因；改了 `scripts/` 或 `tests/` 必须跑全套并贴结果（通过/失败/跳过数）。
 

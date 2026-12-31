@@ -2,11 +2,11 @@
 
 Zero-public-port manager for a VPS: the management plane (SSH + 1Panel dashboard) is reachable only over Tailscale and invisible to the internet; public apps go through Cloudflare Tunnel, also without opening any inbound port.
 
-> Status: **v0.3.1 experimental (pre-release; earlier automated tests ran on two hosts and the new updater has Linux fixture regression coverage, but live deployment acceptance is incomplete)**. Release status and assets: [v0.3.1 Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.1); `main` is a development branch, not an accepted release. This is an English summary — **the Chinese [README.md](README.md) is authoritative**; if the two disagree, follow the Chinese text. Security reports: [SECURITY.md](SECURITY.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
+> Status: **v0.3.2 experimental (pre-release; earlier automated tests ran on two hosts and the new updater has Linux fixture regression coverage, but live deployment acceptance is incomplete)**. Release status and assets: [v0.3.2 Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.2); `main` is a development branch, not an accepted release. This is an English summary — **the Chinese [README.md](README.md) is authoritative**; if the two disagree, follow the Chinese text. Security reports: [SECURITY.md](SECURITY.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Main menu
 
-![TVM menu preview (VERSION 0.3.1, program update action, demo state)](docs/menu-preview.svg)
+![TVM menu preview (VERSION 0.3.2, program update action, demo state)](docs/menu-preview.svg)
 
 The image shows **demo state**, not a real-server screenshot. It is generated from the real menu renderer, `VERSION` and the runtime version label, without reading server configuration or changing firewall rules. After menu/version changes, run `python3 tools/generate-menu-preview.py`; `python3 -B tools/generate-menu-preview.py --check` and the tests detect stale previews.
 
@@ -42,7 +42,7 @@ TVM uses a dedicated Ed25519 SSH signing key, separate from VBM and VHM. Public 
 SHA256:SsXM5w5ceggTS2jIItprVFrhQS1RmnO5L0xzSlDmoc8
 ```
 
-Before installing the trusted key, compare the fingerprint character-for-character with the [maintainer profile's TVM key](https://github.com/OmenTwwnmfm#tvm-maintainer-signing-key). See the [signing guide](docs/维护者签名.md) for verification and readiness status. The GitHub Signing Key matches the public key in this repository. Version v0.3.1 implements signed program updates and installation that preserves data. See the [program installation and update guide](docs/程序安装与更新.md).
+Before installing the trusted key, compare the fingerprint character-for-character with the [maintainer profile's TVM key](https://github.com/OmenTwwnmfm#tvm-maintainer-signing-key). See the [signing guide](docs/维护者签名.md) for verification and readiness status. The GitHub Signing Key matches the public key in this repository. Version v0.3.2 checks an existing manifest against its Git commit, then rechecks the selected release, file contents and permissions before writing. See the [program installation and update guide](docs/程序安装与更新.md).
 
 ## Setup wizard (round 40)
 
@@ -70,7 +70,7 @@ Manual conversion: fix line by line using the rejection hints — expand flow en
 
 Prerequisites: the VPS provider's rescue console/VNC verified to work (Tailscale install/login can be done by the setup wizard; before locking, key expiry must be disabled and SSH reachable over the tailnet), and `sudo` (or a root shell without the `sudo` prefixes). The repo must live in a root-owned path not writable by others (the installer refuses to run as root from a user-writable directory).
 
-> Install the fixed signed tag `v0.3.1` below; check the [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.1) for publication status. Cloning `main` is development trial use. A signed release establishes provenance, not successful live deployment acceptance; do not use it for production locking without validation. If the release or tag is unavailable, wait rather than bypass verification.
+> Install the fixed signed tag `v0.3.2` below; check the [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.2) for publication status. Cloning `main` is development trial use. A signed release establishes provenance, not successful live deployment acceptance; do not use it for production locking without validation. If the release or tag is unavailable, wait rather than bypass verification.
 
 ```bash
 # Dependencies (Ubuntu/Debian package names; both iptables and
@@ -85,7 +85,7 @@ sudo env UCF_FORCE_CONFFOLD=1 \
 # cloudflared and rclone+apache2-utils are optional per-feature
 
 # Verify the pinned key fingerprint against the maintainer profile first.
-TAG=v0.3.1 &&
+TAG=v0.3.2 &&
 STAGE=$(sudo mktemp -d /opt/.tvm-source.XXXXXXXX) &&
 printf 'OmenTwwnmfm ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL05OqbXWnQrGD6ORaR2spqA8Sa55TuQTzm9N+M9AOsE\n' | sudo tee "$STAGE/allowed_signers" >/dev/null &&
 sudo chmod 600 "$STAGE/allowed_signers" &&
@@ -108,7 +108,7 @@ Dependencies: bash, iptables **and** nftables tools (both backends must be check
 `sha256sum -c SHA256SUMS` only proves the download is not corrupted — `SHA256SUMS` ships in the same channel as the assets, so whoever can replace an asset can replace the checksum too. Authenticity comes from the signed tag plus a two-channel fingerprint check. Set `TAG` to the actual release tag and run all of this before executing anything as root:
 
 ```bash
-TAG=v0.3.1
+TAG=v0.3.2
 mkdir -p ~/tvm-download && cd ~/tvm-download
 curl -fLO "https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/download/$TAG/tailscale-vps-manager-$TAG.tar.gz"
 curl -fLO "https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/download/$TAG/SHA256SUMS"
@@ -272,12 +272,12 @@ Run everything with `sudo` (read-only commands work without it, but listener pro
 - No UDP 41641: without inbound ports Tailscale works over DERP relays; zero-port wins over direct-connection latency.
 - **DHCP exception**: lock rules allow DHCP client replies (UDP 67→68, DHCPv6 547→546) and essential ICMPv6 error/ND types, or address renewal and IPv6 neighbor discovery would break. This is the explicit exception to "zero public ports" — protocol replies only, no listening service.
 - **route_localnet known limit**: auditing does not read `net.ipv4.conf.*.route_localnet`; if enabled, loopback-bound services may become reachable via DNAT/routing from other interfaces. Lock INPUT/FORWARD DROP still blocks ordinary public paths, but review the unlocked state, DNAT exceptions and forwarding rules manually; check `sysctl net.ipv4.conf.all.route_localnet` and per-interface values, and disable it unless Docker/k3s truly needs it.
-- Version v0.3.1 supports signed program-only updates (see below). **Never overwrite the scripts while pending or confirmed**: unlock (or let the window roll back) first, upgrade, then lock and confirm again.
+- Version v0.3.2 supports signed program-only updates (see below). **Never overwrite the scripts while pending or confirmed**: unlock (or let the window roll back) first, upgrade, then lock and confirm again.
 - Uninstall: `sudo tvm unlock` first, then `sudo tvm uninstall` for checklist-style cleanup. It refuses while either firewall backend still has TSM lock residue (or cannot be determined). It does not remove the repo directory, config, logs, the lock file, WebDAV data, Tailscale/cloudflared, or your sshd/panel binding changes.
 
 ## Upgrade
 
-Version v0.3.1 supports `sudo bash ./run.sh install /opt/tailscale-vps-manager` from a separate verified source directory. It replaces program files, preserves configuration/state/snapshots/logs/application data and extra files, and backs up replaced program files. Existing directories without tags or Git metadata are supported. The published v0.3.0 tag remains unchanged and uses the old installer.
+Version v0.3.2 supports `sudo bash ./run.sh install /opt/tailscale-vps-manager` from a separate verified source directory. It replaces program files, preserves configuration/state/snapshots/logs/application data and extra files, and backs up replaced program files. Existing directories without tags or Git metadata are supported. The published v0.3.0 tag remains unchanged and uses the old installer.
 
 Once installed from v0.3.1 or a newer signed version, interactive `tvm` / `tvm menu` checks official signed release tags at startup. Type `yes` to update or `0` to skip and open the menu. Menu [07] and `tvm update` use the same flow; `tvm update --check` verifies without applying, and `tvm update status` is local only. Tags and all commits from the pinned cutover must verify against the external trust file, checked again before applying. Startup fetch timeout is 6 seconds, manual timeout 20 seconds, plus verification work. Network/signature failures retain the local console. Noninteractive starts and other subcommands do not trigger startup checks. Active/damaged guard states refuse replacement: unlock first. Successful updates reopen the new console without a second startup check. See [details and failure recovery limits](docs/程序安装与更新.md).
 
@@ -308,7 +308,7 @@ Not yet verified on real machines — do not treat these as proven:
 - rule persistence across a Docker restart (DOCKER-USER/forward locking not overwritten by Docker reordering);
 - external port scan confirming zero public exposure;
 - real cloudflared tunnel state and ingress routing;
-- signed program updates (v0.3.1; startup yes/0 prompt and manual menu [07], preserving data);
+- signed program updates (since v0.3.1, startup yes/0 prompt and manual menu [07], preserving data);
 - poison handling is exit A: if systemd configuration is poisoned, `confirm` is rejected and the lock only trial-runs until the window expires and rolls back; clear the poisoning and lock again to make it stick.
 
 Other distributions/versions are not individually verified; CI runs ShellCheck and the test suite on ubuntu-22.04 and ubuntu-24.04, which is not a substitute for real-machine lock verification. First lock: use a machine with a rescue console, follow the migration order in the Chinese README, and verify with an external port scan.

@@ -3,14 +3,7 @@
 # 逐文件计数 ok/FAIL 断言行并汇总打印（第十六轮低危）：
 # 只看退出码会漏掉提前 exit 0 静默的测试文件——退出 0 但
 # 零 ok 断言判失败；退出 0 却有 FAIL 断言行同样判失败。
-# 总量下限/skip 上限/文件数下限/逐文件下限（第二
-# 十六轮低危，第二十九轮中危 11 逐文件）：删文件、
-# 大批断言被注释、单文件被掏空靠下限兜住；新增
-# 文件/skip 出口须同步登记（有意摩擦，未登记文件
-# 判失败）。逐文件下限按绿跑计数留环境余量标定
-# （root/普通用户、tailscale 有无）；有意删断言
-# 同步改下限并在提交信息说明。总量下限可用
-# TVM_MIN_OK 覆盖（CI 不设），逐文件下限无覆盖。
+# 全套核对登记文件、逐文件下限和跳过原因。TVM_MIN_OK / TVM_MAX_SKIP 仅能收紧总量。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 suite=quick
@@ -31,51 +24,62 @@ esac
 pass=0 fail=0 failed=()
 total_ok=0 total_fail=0 total_skip=0 file_count=0
 declare -A min_ok_file=(
-  [test-audit-fixes.sh]=58
-  [test-audit-parse.sh]=620
-  [test-check-runner.sh]=11
-  [test-cli-naming.sh]=17
-  [test-cli-smoke.sh]=47
-  [test-config-parse.sh]=1000
-  [test-firewall-guard.sh]=1380
-  [test-menu-preview.sh]=24
-  [test-program-update.sh]=30
-  [test-round25.sh]=42
-  [test-round26.sh]=75
-  [test-round27.sh]=160
-  [test-round28.sh]=50
-  [test-round29.sh]=42
-  [test-round31.sh]=175
-  [test-round33.sh]=290
-  [test-round34.sh]=65
-  [test-round35.sh]=80
-  [test-round36.sh]=30
-  [test-round37.sh]=35
-  [test-round40.sh]=90
-  [test-round41.sh]=30
-  [test-round42.sh]=15
-  [test-round43.sh]=36
-  [test-round44.sh]=70
-  [test-round45.sh]=100
-  [test-round46.sh]=120
-  [test-round47.sh]=320
-  [test-round48.sh]=260
-  [test-round49.sh]=370
-  [test-round50.sh]=220
-  [test-round51.sh]=370
-  [test-round52.sh]=210
-  [test-round53.sh]=380
-  [test-round54.sh]=115
-  [test-round55.sh]=90
-  [test-round56.sh]=90
-  [test-round57.sh]=80
-  [test-round58.sh]=140
+  [test-audit-fixes.sh]=62
+  [test-audit-parse.sh]=646
+  [test-check-runner.sh]=16
+  [test-cli-naming.sh]=19
+  [test-cli-smoke.sh]=52
+  [test-config-parse.sh]=1080
+  [test-firewall-guard.sh]=1442
+  [test-menu-preview.sh]=26
+  [test-program-update.sh]=40
+  [test-round25.sh]=48
+  [test-round26.sh]=84
+  [test-round27.sh]=179
+  [test-round28.sh]=54
+  [test-round29.sh]=46
+  [test-round31.sh]=194
+  [test-round33.sh]=311
+  [test-round34.sh]=68
+  [test-round35.sh]=95
+  [test-round36.sh]=37
+  [test-round37.sh]=38
+  [test-round40.sh]=97
+  [test-round41.sh]=37
+  [test-round42.sh]=17
+  [test-round43.sh]=43
+  [test-round44.sh]=79
+  [test-round45.sh]=108
+  [test-round46.sh]=143
+  [test-round47.sh]=381
+  [test-round48.sh]=323
+  [test-round49.sh]=386
+  [test-round50.sh]=255
+  [test-round51.sh]=400
+  [test-round52.sh]=394
+  [test-round53.sh]=385
+  [test-round54.sh]=243
+  [test-round55.sh]=147
+  [test-round56.sh]=197
+  [test-round57.sh]=132
+  [test-round58.sh]=269
   [test-round59.sh]=225
-  [test-round60.sh]=65
-  [test-trust-gating.sh]=20
-  [test-whitelist.sh]=600
+  [test-round60.sh]=96
+  [test-trust-gating.sh]=23
+  [test-whitelist.sh]=610
 )
 declare -A seen_file=()
+# 仅 root 无法用 chmod 000 制造不可读文件或子目录。两个样本分别记账。
+max_skip=0
+if ((EUID == 0)); then max_skip=2; fi
+min_ok=9600
+for setting in TVM_MIN_OK TVM_MAX_SKIP; do
+  if [[ -n ${!setting:-} && ! ${!setting} =~ ^(0|[1-9][0-9]{0,7})$ ]]; then
+    printf '失败：%s 须为 0-99999999 的整数\n' "$setting" >&2
+    exit 1
+  fi
+done
+if ((${TVM_MAX_SKIP:-2} < max_skip)); then max_skip=$TVM_MAX_SKIP; fi
 tests=(tests/test-*.sh)
 if [[ $suite == quick ]]; then
   tests=(
@@ -183,7 +187,7 @@ for worker_pid in "${!workers[@]}"; do
   unset 'workers[$worker_pid]'
 done
 stop_progress
-printf 'file\tseconds\texit_code\tok\tfail\tskip\n' >"$work_dir/results.tsv"
+printf 'file\tseconds\texit_code\tok\tfail\tskip\n' >"$work_dir/results.tsv" || exit 1
 for index in "${!tests[@]}"; do
   t=${tests[$index]}
   file_count=$((file_count + 1))
@@ -198,7 +202,7 @@ for index in "${!tests[@]}"; do
   fi
   if [[ -f $out_file ]]; then
     ok_count=$(grep -acE '^ok - ' "$out_file" || true)
-    fail_count=$(grep -acE '^FAIL - ' "$out_file" || true)
+    fail_count=$(grep -acE '^(FAIL([[:space:]]|$)|not ok([[:space:]]|$))' "$out_file" || true)
     skip_count=$(grep -acE '^skip - ' "$out_file" || true)
   else
     ok_count=0 fail_count=0 skip_count=0
@@ -213,7 +217,7 @@ for index in "${!tests[@]}"; do
     read -r elapsed <"$work_dir/$index.seconds" || elapsed=0
     [[ $elapsed =~ ^[0-9]+$ ]] || elapsed=0
   fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$t" "$elapsed" "$rc" "$ok_count" "$fail_count" "$skip_count" >>"$work_dir/results.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$t" "$elapsed" "$rc" "$ok_count" "$fail_count" "$skip_count" >>"$work_dir/results.tsv" || exit 1
   base=${t##*/}
   if [[ -f $out_file ]]; then
     if ((rc != 0 || fail_count || ok_count < ${min_ok_file[$base]:-1})); then
@@ -222,14 +226,28 @@ for index in "${!tests[@]}"; do
       grep -a '^skip - ' "$out_file"
     fi
   fi
-  if [[ -n $report_dir && -f $out_file ]]; then
-    mv -- "$out_file" "$work_dir/${t##*/}.log" || exit 1
-  fi
   total_ok=$((total_ok + ok_count))
   total_fail=$((total_fail + fail_count))
   total_skip=$((total_skip + skip_count))
   echo "--- $t：ok $ok_count，FAIL $fail_count，skip $skip_count（退出码 $rc）"
   seen_file[$base]=1
+  if [[ -n $report_dir && -f $out_file ]]; then
+    mv -- "$out_file" "$work_dir/$base.log" || exit 1
+    out_file=$work_dir/$base.log
+  fi
+  if ((skip_count)); then
+    # 仅允许本文件的两个已知原因，重复同一项也不能代替另一项。
+    if [[ $base != test-config-parse.sh ]] || ((EUID != 0 || skip_count > 2)) ||
+        ! awk '/^skip - / {
+          if ($0 != "skip - root 下 chmod 000 仍可读，跳过不可读断言" &&
+              $0 != "skip - root 下 chmod 000 仍可遍历，跳过不可读子目录断言") exit 1
+          if (++seen[$0] > 1) exit 1
+        }' "$out_file"; then
+      echo "失败：$t 存在未登记或重复的 skip，判失败"
+      fail=$((fail + 1)); failed+=("$t-skip")
+      continue
+    fi
+  fi
   if [[ -z ${min_ok_file[$base]:-} ]]; then
     echo "失败：$t 未登记逐文件下限（新增测试文件须同步登记 check.sh），判失败"
     fail=$((fail + 1)); failed+=("$t-unregistered")
@@ -255,8 +273,6 @@ done
 echo
 echo "测试文件：通过 $pass，失败 $((file_count - pass))"
 echo "断言：ok $total_ok，FAIL $total_fail，skip $total_skip；耗时 $SECONDS 秒"
-min_ok=${TVM_MIN_OK:-3900}
-max_skip=${TVM_MAX_SKIP:-2}
 if [[ $suite == quick ]]; then
   if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
     printf '### TVM quick smoke\n\nThis is not the full safety regression suite.\n\n' >>"$GITHUB_STEP_SUMMARY"
@@ -267,6 +283,7 @@ if [[ $suite == quick ]]; then
     min_ok=$((min_ok + min_ok_file[${test_path##*/}]))
   done
 fi
+if ((${TVM_MIN_OK:-0} > min_ok)); then min_ok=$TVM_MIN_OK; fi
 for base in "${!min_ok_file[@]}"; do
   [[ $suite == full ]] || break
   if [[ -z ${seen_file[$base]:-} ]]; then
@@ -274,8 +291,8 @@ for base in "${!min_ok_file[@]}"; do
     fail=$((fail + 1)); failed+=("$base-missing")
   fi
 done
-if [[ $suite == full ]] && ((file_count < 42)); then
-  echo "失败：测试文件数 $file_count < 42（疑似删文件），判失败"
+if [[ $suite == full ]] && ((file_count < 43)); then
+  echo "失败：测试文件数 $file_count < 43（疑似删文件），判失败"
   fail=$((fail + 1)); failed+=("file-count-floor")
 fi
 if ((total_ok < min_ok)); then

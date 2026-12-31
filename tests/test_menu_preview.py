@@ -1,6 +1,5 @@
 from pathlib import Path
 import runpy
-import sys
 import unittest
 import xml.etree.ElementTree as ElementTree
 
@@ -71,21 +70,6 @@ class MenuPreviewTests(unittest.TestCase):
         self.assertEqual((ROOT / "docs" / "menu-preview.svg").read_bytes(), expected)
 
 
-class AssertionLinesResult(unittest.TextTestResult):
-    def addSuccess(self, test):
-        super().addSuccess(test)
-        self.stream.writeln(f"ok - menu preview: {test.id().rsplit('.', 1)[-1]}")
-
-    def addFailure(self, test, err):
-        super().addFailure(test, err)
-        self.stream.writeln(f"FAIL - menu preview: {test.id().rsplit('.', 1)[-1]}")
-
-    def addError(self, test, err):
-        super().addError(test, err)
-        self.stream.writeln(f"FAIL - menu preview: {test.id().rsplit('.', 1)[-1]}")
-
-
 if __name__ == "__main__":
-    unittest.main(testRunner=unittest.TextTestRunner(
-        stream=sys.stdout, resultclass=AssertionLinesResult, verbosity=0,
-    ))
+    from assertion_lines import run_tests
+    run_tests()

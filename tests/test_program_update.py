@@ -1,12 +1,11 @@
 """Real Git/SSH fixtures and program-only install regression tests."""
 import importlib.util
+import json
 import os
 from pathlib import Path
-import runpy
 import select
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -92,13 +91,16 @@ class ProgramTests(unittest.TestCase):
     def prepare(self, commit=None, tag='v1.1.0'):
         return program.prepare(self.stage / 'repository', commit or self.second, tag, self.target, self.stage)
 
+    def apply(self, protected=()):
+        program.apply(self.target, self.stage, self.second, 'v1.1.0', protected)
+
     def unchanged_data(self):
         for name, content in self.data.items():
             self.assertEqual((self.target / name).read_bytes(), content, name)
 
     def test_existing_install_preserves_data_and_removes_retired_program(self):
         self.assertEqual(self.prepare(), 0)
-        program.apply(self.target, self.stage)
+        self.apply()
         self.unchanged_data()
         self.assertFalse((self.target / 'scripts/retired.sh').exists())
         self.assertEqual((self.target / 'scripts/tvm-manager.sh').read_text(), 'new\n')
@@ -109,7 +111,7 @@ class ProgramTests(unittest.TestCase):
     def test_first_install_and_repeat_are_idempotent(self):
         self.target = self.base_case / 'fresh'
         self.assertEqual(self.prepare(), 0)
-        program.apply(self.target, self.stage)
+        self.apply()
         again = self.base_case / 'again'
         again.mkdir()
         self.assertEqual(program.prepare(self.stage / 'repository', self.second, 'v1.1.0',
@@ -118,7 +120,7 @@ class ProgramTests(unittest.TestCase):
     def test_partial_directory_without_git_preserves_extra_files(self):
         shutil.rmtree(self.target / '.git')
         self.prepare()
-        program.apply(self.target, self.stage)
+        self.apply()
         self.unchanged_data()
         self.assertTrue((self.target / 'scripts/retired.sh').exists())
 
@@ -126,7 +128,7 @@ class ProgramTests(unittest.TestCase):
         self.prepare()
         before = program.fingerprint(self.target)
         with self.assertRaisesRegex(ValueError, 'overlaps runtime data'):
-            program.apply(self.target, self.stage, [self.target / 'scripts/tvm-manager.sh'])
+            self.apply([self.target / 'scripts/tvm-manager.sh'])
         self.assertEqual(program.fingerprint(self.target), before)
         self.unchanged_data()
 
@@ -134,24 +136,155 @@ class ProgramTests(unittest.TestCase):
         self.prepare()
         (self.target / 'scripts/tvm-manager.sh').write_text('local change')
         with self.assertRaisesRegex(ValueError, 'changed during confirmation'):
-            program.apply(self.target, self.stage)
+            self.apply()
 
     def test_new_candidate_path_changed_during_confirmation_is_rejected(self):
         self.prepare()
         (self.target / 'scripts/new.sh').write_text('new local data')
         with self.assertRaisesRegex(ValueError, 'changed during confirmation'):
-            program.apply(self.target, self.stage)
+            self.apply()
 
     def test_staged_content_change_is_rejected(self):
         self.prepare()
         (self.stage / 'program/run.sh').write_text('altered')
         with self.assertRaisesRegex(ValueError, 'staged program changed'):
-            program.apply(self.target, self.stage)
+            self.apply()
 
     def test_downgrade_is_rejected(self):
         (self.target / 'VERSION').write_text('9.0.0\n')
         with self.assertRaisesRegex(ValueError, 'downgrade'):
             self.prepare()
+
+    def test_malformed_manifest_is_rejected_before_writes(self):
+        before_manager = (self.target / 'scripts/tvm-manager.sh').read_bytes()
+        before_data = dict(self.data)
+        (self.target / program.MANIFEST).write_text(json.dumps({
+            'format': 1,
+            'commit': self.first,
+            'tag': 'v1.0.0',
+            'files': {'scripts/tvm-manager.sh': 'not-a-sha256'},
+        }))
+        with self.assertRaisesRegex(ValueError, 'invalid installed program manifest'):
+            self.prepare()
+        self.assertEqual((self.target / 'scripts/tvm-manager.sh').read_bytes(), before_manager)
+        self.assertEqual({name: (self.target / name).read_bytes() for name in before_data}, before_data)
+
+    def test_manifest_metadata_and_required_files_are_strict(self):
+        self.prepare()
+        self.apply()
+        manifest = self.target / program.MANIFEST
+        data = json.loads(manifest.read_text())
+        data['tag'] = 'v1.0.0'
+        manifest.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'version mismatch'):
+            program.old_paths(self.target)
+        data = json.loads(manifest.read_text())
+        data['tag'] = 'v1.1.0'
+        del data['files']['run.sh']
+        manifest.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'missing required files'):
+            program.old_paths(self.target)
+
+    def installed_record(self):
+        files = self.command('git', '-C', str(self.target), 'ls-files', '-z').split('\0')
+        return {'format': 1, 'tag': 'v1.0.0', 'commit': self.first,
+                'files': {name: program.digest(self.target / name) for name in files if name}}
+
+    def test_manifest_rejects_ambiguous_json_and_invalid_types(self):
+        record = self.installed_record()
+        manifest = self.target / program.MANIFEST
+        invalid = [json.dumps({**record, key: value}) for key, value in (
+            ('format', True), ('format', 1.0), ('format', 2), ('commit', 'xyz'),
+            ('tag', 'v01.0.0'), ('files', list(record['files'])), ('extra', None))]
+        invalid += ['{"format":2,' + json.dumps(record)[1:],
+                    json.dumps(record).replace('"files": {', '"files": {"run.sh":0,'),
+                    json.dumps({**record, 'files': {**record['files'], program.MANIFEST: 'a' * 64}})]
+        for index, document in enumerate(invalid):
+            with self.subTest(index=index):
+                manifest.write_text(document)
+                with self.assertRaises(ValueError):
+                    program.old_paths(self.target)
+        self.unchanged_data()
+
+    def test_manifest_cannot_claim_local_notes_or_wrong_hash(self):
+        record = self.installed_record()
+        for name, digest in (('docs/local-notes.md', program.digest(self.target / 'docs/local-notes.md')),
+                             ('run.sh', '0' * 64)):
+            with self.subTest(name=name):
+                files = {**record['files'], name: digest}
+                (self.target / program.MANIFEST).write_text(json.dumps({**record, 'files': files}))
+                with self.assertRaisesRegex(ValueError, 'manifest.*tree'):
+                    self.prepare()
+                self.assertFalse((self.stage / 'program').exists())
+                self.unchanged_data()
+
+    def test_manifest_without_git_still_validates_and_preserves_local_changes_in_backup(self):
+        (self.target / program.MANIFEST).write_text(json.dumps(self.installed_record()))
+        shutil.rmtree(self.target / '.git')
+        (self.target / 'run.sh').write_text('local edits')
+        self.assertEqual(self.prepare(), 0)
+        self.apply()
+        self.assertEqual(next(self.target.parent.glob('.tvm-backup.*/run.sh')).read_text(), 'local edits')
+        self.assertFalse((self.target / 'scripts/retired.sh').exists())
+        self.unchanged_data()
+
+    def test_oversized_or_linked_version_rejected_before_read(self):
+        (self.target / program.MANIFEST).write_text(json.dumps(self.installed_record()))
+        path = self.target / 'VERSION'
+        path.write_bytes(b'1.0.0' + b' ' * 100)
+        with self.assertRaisesRegex(ValueError, 'VERSION'):
+            program.old_paths(self.target)
+        path.unlink()
+        path.symlink_to(self.repo / 'VERSION')
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            program.old_paths(self.target)
+
+    def test_changed_plan_release_identity_is_rejected_before_backup(self):
+        self.prepare()
+        path = self.stage / 'plan.json'
+        plan = json.loads(path.read_text())
+        for key, value in (('tag', 'v1.0.0'), ('commit', self.first), ('format', True)):
+            with self.subTest(field=key):
+                path.write_text(json.dumps({**plan, key: value}))
+                with self.assertRaisesRegex(ValueError, 'program plan'):
+                    self.apply()
+                self.assertFalse(list(self.target.parent.glob('.tvm-backup.*')))
+                self.unchanged_data()
+
+    def test_plan_paths_hashes_modes_and_types_must_match_the_release(self):
+        self.prepare()
+        path = self.stage / 'plan.json'
+        plan = json.loads(path.read_bytes())
+        for key, value in (('previous', plan['previous'] + ['docs/local-notes.md']),
+                           ('files', {**plan['files'], 'run.sh': 'a' * 64}),
+                           ('modes', {**plan['modes'], 'run.sh': 0o755}),
+                           ('modes', {**plan['modes'], 'run.sh': float(plan['modes']['run.sh'])}),
+                           ('target', str(self.base_case)), ('extra', 0)):
+            with self.subTest(key=key, value=value):
+                path.write_text(json.dumps({**plan, key: value}))
+                with self.assertRaisesRegex(ValueError, 'program plan'):
+                    self.apply()
+        self.assertFalse(list(self.target.parent.glob('.tvm-backup.*')))
+        self.unchanged_data()
+
+    def test_staged_permissions_must_match_git(self):
+        self.prepare()
+        (self.stage / 'program/run.sh').chmod(0o755)
+        with self.assertRaisesRegex(ValueError, 'staged program changed'):
+            self.apply()
+        self.assertFalse(list(self.target.parent.glob('.tvm-backup.*')))
+        self.unchanged_data()
+
+    def test_apply_uses_verified_bytes_after_preflight(self):
+        self.prepare()
+        real_install = program.install_file
+        def change_stage(content, mode, destination):
+            (self.stage / 'program/run.sh').write_text('late edit')
+            real_install(content, mode, destination)
+        with patch.object(program, 'install_file', change_stage):
+            self.apply()
+        self.assertEqual((self.target / 'run.sh').read_bytes(), (self.repo / 'run.sh').read_bytes())
+        self.unchanged_data()
 
     def test_symlink_is_rejected(self):
         path = self.target / 'scripts/new.sh'
@@ -165,14 +298,14 @@ class ProgramTests(unittest.TestCase):
         before = program.fingerprint(self.target)
         real_install = program.install_file
         calls = []
-        def fail_once(source, destination):
+        def fail_once(content, mode, destination):
             calls.append(str(destination))
             if len(calls) == 3:
                 raise OSError('injected write failure')
-            real_install(source, destination)
+            real_install(content, mode, destination)
         with patch.object(program, 'install_file', fail_once):
             with self.assertRaisesRegex(OSError, 'injected'):
-                program.apply(self.target, self.stage)
+                self.apply()
         self.assertEqual(program.fingerprint(self.target), before)
         self.assertFalse((self.target / 'scripts/new.sh').exists())
         self.unchanged_data()
@@ -434,7 +567,6 @@ tsm_update_install '{self.target}'
         self.unchanged_data()
 
 
-if __name__ == '__main__':
-    result_class = runpy.run_path(str(ROOT / 'tests/test_menu_preview.py'))['AssertionLinesResult']
-    unittest.main(testRunner=unittest.TextTestRunner(
-        stream=sys.stdout, resultclass=result_class, verbosity=0))
+if __name__ == "__main__":
+    from assertion_lines import run_tests
+    run_tests()

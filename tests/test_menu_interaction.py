@@ -2,7 +2,6 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
-import runpy
 import select
 import shutil
 import subprocess
@@ -308,7 +307,5 @@ sudo() {
 
 
 if __name__ == "__main__":
-    result_class = runpy.run_path(str(ROOT / "tests" / "test_menu_preview.py"))["AssertionLinesResult"]
-    unittest.main(testRunner=unittest.TextTestRunner(
-        stream=sys.stdout, resultclass=result_class, verbosity=0,
-    ))
+    from assertion_lines import run_tests
+    run_tests()

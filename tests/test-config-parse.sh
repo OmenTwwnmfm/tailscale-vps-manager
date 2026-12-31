@@ -66,21 +66,22 @@ check "conf 端口去引号" 9090 "$TSM_WEBDAV_PORT"
 check "conf 未知键不注入" "" "${EVIL_KEY:-}"
 
 # --- update 缺少信任配置：未启用必须明说 ---
-output_text=$(tsm_update_status || true)
+output_text=$(TSM_TRUST_FILE="$TSM_STATE/no-signers" tsm_update_status || true)
 case $output_text in
   *未启用*) echo "ok - update 未启用明说" ;;
   *) echo "FAIL - update 未启用明说"; fail=1 ;;
 esac
 
 # --- webdav plan 无 tailnet 地址时报错不生成危险配置 ---
-# （沙箱无 tailscale，facts installed=0，plan 应拒绝）
-rc=0; tsm_webdav_plan "" >/dev/null 2>&1 || rc=$?
-if tsm_have tailscale; then
-  echo "skip - 本机有 tailscale，跳过无地址断言"
-else
-  check "webdav 无地址拒绝" 1 "$rc"
-fi
-output_text=$(tsm_webdav_plan 100.101.102.103)
+# 无论宿主机是否装有 Tailscale，都验证无地址和显式地址两条路径。
+webdav_without_node() (
+  tsm_tailscale_facts() { printf 'installed\t0\n'; }
+  TSM_WEBDAV_DIR=$webdav_root/empty
+  tsm_webdav_plan "$@"
+)
+rc=0; webdav_without_node "" >/dev/null 2>&1 || rc=$?
+check "webdav 无地址拒绝" 1 "$rc"
+output_text=$(webdav_without_node 100.101.102.103)
 case $output_text in
   *"100.101.102.103:$TSM_WEBDAV_PORT"*) echo "ok - webdav 绑 tailnet 地址" ;;
   *) echo "FAIL - webdav 绑 tailnet 地址"; fail=1 ;;
@@ -906,6 +907,8 @@ if ((EUID != 0)); then
   rc=0; ( tsm_webdav_dir_scan_ok "$wd12" ) >/dev/null 2>&1 || rc=$?
   check "第十二轮9 WEBDAV_DIR 不可读子目录拒绝" 1 "$rc"
   chmod 755 "$wd12/sub"
+else
+  echo "skip - root 下 chmod 000 仍可遍历，跳过不可读子目录断言"
 fi
 
 # --- 第十二轮中危10：面板已发现+proxy、多进程名、大小写 ---

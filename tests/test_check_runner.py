@@ -4,7 +4,6 @@ import re
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -14,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNNER = (ROOT / "tests" / "check.sh").read_text(encoding="utf-8")
 QUICK = {"test-check-runner.sh", "test-cli-naming.sh", "test-cli-smoke.sh",
          "test-menu-preview.sh", "test-trust-gating.sh"}
-FLOORS = dict.fromkeys(QUICK | {"test-audit-fixes.sh", "test-audit-parse.sh"}, 2)
+FLOORS = dict.fromkeys(QUICK | {"test-audit-fixes.sh", "test-audit-parse.sh", "test-config-parse.sh"}, 2)
 FLOORS["test-firewall-guard.sh"] = 3
 FIXTURE_RUNNER = re.sub(
     r"declare -A min_ok_file=\(.*?^\)",
@@ -23,6 +22,8 @@ FIXTURE_RUNNER = re.sub(
     ) + ")", RUNNER, flags=re.MULTILINE | re.DOTALL,
 )
 FIXTURE_RUNNER = re.sub(r"file_count < \d+", f"file_count < {len(FLOORS)}", FIXTURE_RUNNER)
+FIXTURE_RUNNER = re.sub(r"^min_ok=\d+$", f"min_ok={sum(FLOORS.values())}",
+                        FIXTURE_RUNNER, count=1, flags=re.MULTILINE)
 BASH = os.environ.get("TVM_TEST_BASH") or shutil.which("bash") or "bash"
 
 
@@ -42,14 +43,14 @@ class RunnerTests(unittest.TestCase):
         (self.tests / name).write_text(body, encoding="utf-8", newline="\n")
 
     def environment(self, jobs):
-        return {**os.environ, "TVM_JOBS": str(jobs), "TVM_MIN_OK": str(sum(FLOORS.values())),
+        return {**os.environ, "TVM_JOBS": str(jobs), "TVM_MIN_OK": "",
                 "TVM_MAX_SKIP": "2", "PYTHONIOENCODING": "utf-8",
                 "TVM_REPORT_DIR": "", "GITHUB_STEP_SUMMARY": ""}
 
-    def run_suite(self, jobs=4, arguments=("--full",)):
+    def run_suite(self, jobs=4, arguments=("--full",), **overrides):
         result = subprocess.run(
             [BASH, "--noprofile", "--norc", "tests/check.sh", *arguments],
-            cwd=self.root, env=self.environment(jobs),
+            cwd=self.root, env={**self.environment(jobs), **overrides},
             capture_output=True, timeout=60,
         )
         result.stdout = result.stdout.decode("utf-8")
@@ -136,6 +137,59 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("test-audit-fixes.sh-missing", result.stdout)
         self.assertIn("test-unregistered.sh-unregistered", result.stdout)
 
+    def test_unregistered_skips_rejected_even_with_large_global_budget(self):
+        for name in ("test-audit-parse.sh", "test-config-parse.sh"):
+            with (self.tests / name).open("a", encoding="utf-8") as stream:
+                stream.write("echo 'skip - unexpected'\n")
+        result = self.run_suite(TVM_MAX_SKIP="999")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("test-audit-parse.sh-skip", result.stdout)
+        self.assertIn("test-config-parse.sh-skip", result.stdout)
+        self.assertIn("失败 2", result.stdout)
+
+    def test_root_only_skip_reasons_cannot_repeat(self):
+        path = self.tests / "test-config-parse.sh"
+        reason = "echo 'skip - root 下 chmod 000 仍可读，跳过不可读断言'\n"
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(reason)
+        result = self.run_suite()
+        self.assertEqual(result.returncode, int(os.geteuid() != 0), result.stdout)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(reason)
+        result = self.run_suite()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("test-config-parse.sh-skip", result.stdout)
+
+    def test_thresholds_can_only_tighten_quick_and_full_runs(self):
+        for suite, names in (("--quick", QUICK), ("--full", FLOORS)):
+            minimum = sum(FLOORS[name] for name in names)
+            result = self.run_suite(arguments=(suite,), TVM_MIN_OK=str(minimum + 1))
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("assertion-floor", result.stdout)
+            result = self.run_suite(arguments=(suite,), TVM_MIN_OK="1")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with (self.tests / "test-config-parse.sh").open("a", encoding="utf-8") as stream:
+            stream.write("echo 'skip - root 下 chmod 000 仍可读，跳过不可读断言'\n")
+        result = self.run_suite(TVM_MAX_SKIP="0")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("skip-ceiling", result.stdout)
+
+    def test_thresholds_reject_non_decimal_values_before_running(self):
+        for setting in ("TVM_MAX_SKIP", "TVM_MIN_OK"):
+            for value in ("-1", "10+2", "01", "9" * 80):
+                with self.subTest(setting=setting, value=value):
+                    result = self.run_suite(**{setting: value})
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn(setting, result.stderr)
+                    self.assertNotIn("--- tests/", result.stdout)
+
+    def test_tap_failures_with_zero_exit_are_detected(self):
+        with (self.tests / "test-audit-parse.sh").open("a", encoding="utf-8") as stream:
+            stream.write("echo 'not ok 1 - failed'\n")
+        result = self.run_suite()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("FAIL 1", result.stdout)
+
     def test_missing_worker_result_is_a_failure(self):
         self.write_test("test-audit-fixes.sh", 'kill -KILL "$PPID"\n')
         result = self.run_suite()
@@ -213,21 +267,6 @@ class RunnerTests(unittest.TestCase):
                 child.communicate(timeout=5)
 
 
-class AssertionLinesResult(unittest.TextTestResult):
-    def addSuccess(self, test):
-        super().addSuccess(test)
-        self.stream.writeln(f"ok - check runner: {test.id().rsplit('.', 1)[-1]}")
-
-    def addFailure(self, test, error):
-        super().addFailure(test, error)
-        self.stream.writeln(f"FAIL - check runner: {test.id().rsplit('.', 1)[-1]}")
-
-    def addError(self, test, error):
-        super().addError(test, error)
-        self.stream.writeln(f"FAIL - check runner: {test.id().rsplit('.', 1)[-1]}")
-
-
 if __name__ == "__main__":
-    unittest.main(testRunner=unittest.TextTestRunner(
-        stream=sys.stdout, resultclass=AssertionLinesResult, verbosity=0,
-    ))
+    from assertion_lines import run_tests
+    run_tests()

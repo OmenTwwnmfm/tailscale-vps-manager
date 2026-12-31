@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/platform-Ubuntu%20%7C%20Debian-blue)
 ![Management](https://img.shields.io/badge/management-Tailscale-1677ff)
 ![Public apps](https://img.shields.io/badge/public%20apps-Cloudflare%20Tunnel-f38020)
-![Version](https://img.shields.io/badge/version-0.3.1-blue)
+![Version](https://img.shields.io/badge/version-0.3.2-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/OmenTwwnmfm/tailscale-vps-manager/actions/workflows/ci.yml/badge.svg)
 
@@ -23,7 +23,7 @@
 
 `tailscale-vps-manager`（`tvm`）管网络层：管理面（SSH + 1Panel 仪表盘）只走 Tailscale 私人网络（tailnet），对互联网不可见；公开应用走 Cloudflare Tunnel（隧道），同样不开任何入站端口。兄弟项目 vaultwarden-hardening-manager（vhm）管主机层加固，vaultwarden-backup-manager（vbm）管备份；本项目与 vhm 只读联动校验、不改 vhm 配置。
 
-> 状态：**v0.3.1 experimental（预发布；已有双机自动化测试记录，本次更新器已做 Linux 隔离回归，真实业务接管验收未完成）**。经多轮深度代码审计修复，轮次与明细见 CHANGELOG。锁网/回滚逻辑已用假执行器、固定样本与双机隔离集成测试验证，但真实 Tailscale 登录确认、systemd timer 实际触发、重启重应用与真实 cloudflared **尚未真机验证**（见「支持矩阵与验证口径」）；首次锁网务必在有救援控制台的机器上、按迁移顺序逐步操作。发布状态与附件见 [v0.3.1 Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.1)，不要把 `main` 当作已验收发布版。
+> 状态：**v0.3.2 experimental（预发布；已有双机自动化测试记录，本次更新器已做 Linux 隔离回归，真实业务接管验收未完成）**。经多轮深度代码审计修复，轮次与明细见 CHANGELOG。锁网/回滚逻辑已用假执行器、固定样本与双机隔离集成测试验证，但真实 Tailscale 登录确认、systemd timer 实际触发、重启重应用与真实 cloudflared **尚未真机验证**（见「支持矩阵与验证口径」）；首次锁网务必在有救援控制台的机器上、按迁移顺序逐步操作。发布状态与附件见 [v0.3.2 Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.2)，不要把 `main` 当作已验收发布版。
 >
 > English summary: [README.en.md](README.en.md)（以中文 README 为准）。安全报告见 [SECURITY.md](SECURITY.md)，贡献见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
@@ -31,9 +31,9 @@
 
 与同系列 vbm/vhm 同一语言：框线分区、状态行常驻顶部、只读与变更分离、两位数编号（一位/两位数等价）。交互终端中进入主菜单、打开功能和返回菜单都会清屏重绘，不再沿着旧输出堆叠菜单；操作结果停留供查看，按回车返回主菜单，输入 `0` 退出。管道输入或重定向输出时不清屏、不额外暂停，保留脚本化行为。
 
-![TVM 主菜单预览（VERSION 0.3.1，含程序更新入口，示例状态）](docs/menu-preview.svg)
+![TVM 主菜单预览（VERSION 0.3.2，含程序更新入口，示例状态）](docs/menu-preview.svg)
 
-图中为v0.3.1 experimental的**示例状态**，不是服务器实测截图。预览由真实菜单渲染代码、`VERSION` 与运行时版本标签自动生成，不读取服务器配置、不执行锁网操作。菜单或版本变更后运行 `python3 tools/generate-menu-preview.py` 更新图片；`python3 -B tools/generate-menu-preview.py --check` 与测试会检查图片是否过期。
+图中为 v0.3.2 experimental 的**示例状态**，不是服务器实测截图。预览由真实菜单渲染代码、`VERSION` 与运行时版本标签自动生成，不读取服务器配置、不执行锁网操作。菜单或版本变更后运行 `python3 tools/generate-menu-preview.py` 更新图片；`python3 -B tools/generate-menu-preview.py --check` 与测试会检查图片是否过期。
 
 主菜单不再标记“下一步”：未锁网不等于必须重新执行一键配置。状态行仍随 guard 状态变化：pending 时显示回滚倒计时并提示选 [15] 确认；confirmed 时显示后端；状态损坏明说无法判定，不猜未锁。子命令（`status`/`audit`/`lock`/`confirm`/`unlock`/`repair`/`uninstall` 等）与菜单等价，脚本化调用不受编号影响。
 
@@ -59,7 +59,7 @@ sudo env UCF_FORCE_CONFFOLD=1 \
   apt-get -o Dpkg::Options::="--force-confold" install -y \
   git iptables nftables iproute2 util-linux coreutils python3 \
   ca-certificates curl openssh-client diffutils tar gzip findutils grep sed mawk sudo &&
-TAG=v0.3.1 &&
+TAG=v0.3.2 &&
 STAGE=$(sudo mktemp -d /opt/.tvm-source.XXXXXXXX) &&
 printf 'OmenTwwnmfm ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL05OqbXWnQrGD6ORaR2spqA8Sa55TuQTzm9N+M9AOsE\n' | sudo tee "$STAGE/allowed_signers" >/dev/null &&
 sudo chmod 600 "$STAGE/allowed_signers" &&
@@ -129,7 +129,7 @@ TVM 使用独立的 Ed25519 SSH 签名公钥，与 VBM、VHM 的钥匙互不通�
 SHA256:SsXM5w5ceggTS2jIItprVFrhQS1RmnO5L0xzSlDmoc8
 ```
 
-安装可信公钥前，请与[维护者主页 TVM 公钥信息](https://github.com/OmenTwwnmfm#tvm-maintainer-signing-key)逐字核对。验证步骤与当前准备状态见[维护者签名说明](docs/维护者签名.md)。已核对 GitHub 账户注册的 Signing Key 与仓库公钥一致。v0.3.1 已实现签名程序更新和保留数据的覆盖安装。详见[程序安装与更新](docs/程序安装与更新.md)。
+安装可信公钥前，请与[维护者主页 TVM 公钥信息](https://github.com/OmenTwwnmfm#tvm-maintainer-signing-key)逐字核对。验证步骤与当前准备状态见[维护者签名说明](docs/维护者签名.md)。已核对 GitHub 账户注册的 Signing Key 与仓库公钥一致。v0.3.2 在覆盖安装前核对旧程序清单与对应 Git 提交，确认后再校验待安装程序的内容和权限。详见[程序安装与更新](docs/程序安装与更新.md)。
 
 ## 功能
 
@@ -189,7 +189,7 @@ tvm 自动改/审计 cloudflared 配置（`tunnel ingress-add`/`ingress-remove`/
 
 前置：救援控制台/VNC 已验证能进（Tailscale 未装/未登录可用配置向导完成，见「配置向导」；锁网前仍须节点已关密钥过期、能经 tailnet SSH 登录）；有 `sudo`（或以 root shell 执行并去掉命令中的 `sudo` 前缀）。仓库必须放在 root 所有、他人不可写的路径下（安装器会拒绝从普通用户可写目录以 root 运行，防脚本被替换提权）。
 
-> 以下固定安装 `v0.3.1` 签名版本，发布状态以 [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.1) 为准。克隆 `main` 属开发试用；签名发布不等于完成真实业务验收，勿直接上生产锁网。
+> 以下固定安装 `v0.3.2` 签名版本，发布状态以 [GitHub Release](https://github.com/OmenTwwnmfm/tailscale-vps-manager/releases/tag/v0.3.2) 为准。克隆 `main` 属开发试用；签名发布不等于完成真实业务验收，勿直接上生产锁网。
 
 ```bash
 # 0. 安装依赖（Ubuntu/Debian 口径；其他发行版包名自理）
@@ -203,7 +203,7 @@ sudo env UCF_FORCE_CONFFOLD=1 \
 # systemd 与 openssh-server 为旅程前提（无则先装）；cloudflared、rclone+apache2-utils 仅对应功能可选
 
 # 1. 从 root 私有暂存目录验签并安装（已有目录也可使用）
-TAG=v0.3.1 &&
+TAG=v0.3.2 &&
 STAGE=$(sudo mktemp -d /opt/.tvm-source.XXXXXXXX) &&
 printf 'OmenTwwnmfm ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL05OqbXWnQrGD6ORaR2spqA8Sa55TuQTzm9N+M9AOsE\n' | sudo tee "$STAGE/allowed_signers" >/dev/null &&
 sudo chmod 600 "$STAGE/allowed_signers" &&
@@ -278,10 +278,10 @@ sudo tvm audit        # 复核零公网暴露，再从外部端口扫描验一�
 
 ### 下载附件时如何校验并安装（照做）
 
-从 GitHub Release 下载附件安装时，按下面顺序走完再以 root 运行任何脚本。把 `TAG` 换成实际发布 tag（如 `v0.3.1`）：
+从 GitHub Release 下载附件安装时，按下面顺序走完再以 root 运行任何脚本。把 `TAG` 换成实际发布 tag（如 `v0.3.2`）：
 
 ```bash
-TAG=v0.3.1
+TAG=v0.3.2
 mkdir -p ~/tvm-download && cd ~/tvm-download
 
 # 1. 下载附件与校验和（zip 与 tarball 二选一，下例用 tarball）
@@ -473,9 +473,9 @@ shellcheck -x --source-path=scripts --severity=warning \
 
 ## 升级
 
-v0.3.1 支持覆盖已有目录且保留数据：从独立的已验签源码目录运行 `sudo bash ./run.sh install /opt/tailscale-vps-manager`。没有标签、没有 `.git` 的旧目录也可覆盖安装，具体命令和数据范围见[程序安装与更新](docs/程序安装与更新.md)。
+v0.3.2 支持覆盖已有目录且保留数据：从独立的已验签源码目录运行 `sudo bash ./run.sh install /opt/tailscale-vps-manager`。没有标签、没有 `.git` 的旧目录也可覆盖安装，具体命令和数据范围见[程序安装与更新](docs/程序安装与更新.md)。
 
-升级到 v0.3.1 或更新的签名版本后，交互终端执行 `tvm` / `tvm menu` 会自动检查官方签名发布标签，核对 tag 和完整提交签名链；输入 `yes` 才替换程序，输入 `0` 跳过进入控制台。菜单维护区 `[07]` 或 `tvm update` 可手动检查；`tvm update --check` 仅检查，`tvm update status` 查看本地信任状态。网络或验签失败不阻断本地菜单。配置、状态、快照、日志、业务数据和额外文件保留；程序同名本地修改会覆盖并备份。pending / confirmed 等锁网状态拒绝替换，先解锁再更新。
+从 v0.3.1 起，交互终端执行 `tvm` / `tvm menu` 会自动检查官方签名发布标签，核对 tag 和完整提交签名链；输入 `yes` 才替换程序，输入 `0` 跳过进入控制台。菜单维护区 `[07]` 或 `tvm update` 可手动检查；`tvm update --check` 仅检查，`tvm update status` 查看本地信任状态。网络或验签失败不阻断本地菜单。配置、状态、快照、日志、业务数据和额外文件保留；程序同名本地修改会覆盖并备份。pending / confirmed 等锁网状态拒绝替换，先解锁再更新。
 
 **从 v0.3.0 或更早版本迁移**：先解锁，再执行本页安装命令或[覆盖安装流程](docs/程序安装与更新.md)。完成这一次迁移后即可使用启动提示和菜单 [07] 更新。旧标签保持不变。
 
