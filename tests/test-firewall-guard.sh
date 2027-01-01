@@ -3483,7 +3483,10 @@ wait "$r14_dead_pid" 2>/dev/null || true
 tsm_guard_write_state iptables "$r14_future" "$r14_dead_pid" \
   pending nohup
 rc=0
-out_text=$(tsm_guard_audit_check 0 2>&1) || rc=$?
+out_text=$(
+  tsm_systemd_available() { return 1; }
+  tsm_guard_audit_check 0 2>&1
+) || rc=$?
 check "第十四轮低危 audit 计时器已死报红" 2 "$rc"
 check_contains "第十四轮低危 audit 明说计时器不存活" \
   "回滚计时器不存活" "$out_text"
@@ -3491,13 +3494,18 @@ rc=0
 out_text=$(
   unset TSM_GUARD_TIMER_CMD INVOCATION_ID
   tsm_systemd_available() { return 1; }
-  tsm_guard_start_timer iptables 30 2>"$TSM_STATE/r14.err"
+  # 与 r14_future 同为 600 秒，避免慢 runner 在 audit 前耗尽窗口。
+  tsm_guard_start_timer iptables 600 2>"$TSM_STATE/r14.err"
 ) || rc=$?
 r14_timer_pid=${out_text##* }
 tsm_guard_write_state iptables "$r14_future" "$r14_timer_pid" \
   pending nohup
 rc=0
-out_text=$(tsm_guard_audit_check 0 2>&1) || rc=$?
+out_text=$(
+  # 此处检查 nohup 降级路径；与启动计时器时使用相同环境。
+  tsm_systemd_available() { return 1; }
+  tsm_guard_audit_check 0 2>&1
+) || rc=$?
 check "第十四轮低危 audit 计时器存活只报注意" 1 "$rc"
 check_contains "第十四轮低危 audit 明说计时器存活" \
   "回滚计时器存活" "$out_text"
