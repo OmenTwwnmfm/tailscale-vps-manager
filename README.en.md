@@ -16,7 +16,7 @@ The Chinese quick-start command now installs the full dependency set, preserves 
 
 ## How it works
 
-Menu `[11]` advertises this VPS as an exit node: `sudo tvm tailscale exit-node status|on|off`. Enabling requires confirmation, persists IPv4/IPv6 forwarding, and verifies both advertised default routes without resetting other preferences. Approve the node in the Tailscale web admin (unless auto-approved), then select it separately on each client. Disabling withdraws the advertisement and preserves forwarding settings. A nonempty tailnet TCP port whitelist also limits FORWARD and blocks enabling this general-purpose exit. See [exit-node instructions](docs/Tailscale出口节点.md); approval and real client internet access need separate verification.
+Menu `[11]` advertises this VPS as an exit node: `sudo tvm tailscale exit-node status|on|off`. Enabling requires confirmation, persists IPv4/IPv6 forwarding, and verifies both advertised default routes without resetting other preferences. Approve the node in the Tailscale web admin (unless auto-approved), then select it separately on each client. Disabling withdraws the advertisement and preserves forwarding settings. A nonempty tailnet TCP port whitelist also limits FORWARD and blocks enabling this general-purpose exit. See [exit-node instructions](docs/出口节点.md); approval and real client internet access need separate verification.
 
 ```
 Public inbound:  all rejected (INPUT default DROP after locking)
@@ -34,7 +34,7 @@ From a fresh Ubuntu/Debian VPS to zero public inbound ports: (0) verify the prov
 
 ### Tailscale exit nodes
 
-TVM does not enable exit-node routing. Use a separate VPS for [Tailscale internet egress](https://tailscale.com/kb/1103/exit-nodes) if possible. A nonempty `TSM_TAILNET_PORTS` allowlist applies to both INPUT and FORWARD. Allowing only SSH and panel ports blocks ordinary web and UDP traffic. Keep the management allowlist in place. See the [setup and rollback guide (Chinese)](docs/出口节点.md).
+TVM menu [11] can advertise this VPS as an exit node. Each other device still needs to select it in its own Tailscale client, and the node must be approved in the admin console unless auto-approved. Use a separate VPS for [Tailscale internet egress](https://tailscale.com/kb/1103/exit-nodes) if possible. A nonempty `TSM_TAILNET_PORTS` allowlist applies to both INPUT and FORWARD. Allowing only SSH and panel ports blocks ordinary web and UDP traffic. Keep the management allowlist in place. See the [setup and rollback guide (Chinese)](docs/出口节点.md).
 
 ## Maintainer signing public key
 

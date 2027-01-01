@@ -37,7 +37,7 @@
 
 主菜单不再标记“下一步”：未锁网不等于必须重新执行一键配置。状态行仍随 guard 状态变化：pending 时显示回滚倒计时并提示选 [15] 确认；confirmed 时显示后端；状态损坏明说无法判定，不猜未锁。子命令（`status`/`audit`/`lock`/`confirm`/`unlock`/`repair`/`uninstall` 等）与菜单等价，脚本化调用不受编号影响。
 
-`[11] Tailscale 出口节点` 将本机通告为出口，支持启用、停用、状态查询（`tvm tailscale exit-node status|on|off`）。启用会确认并持久化双栈系统转发；还须在 Tailscale 网页后台批准，再由其他设备在各自客户端选择本机出口。停用仅撤回通告、保留转发设置；非空 tailnet TCP 白名单限制 FORWARD，因此拒绝启用通用出口。操作步骤与兼容边界见 [Tailscale 出口节点](docs/Tailscale出口节点.md)。
+`[11] Tailscale 出口节点` 将本机通告为出口，支持启用、停用、状态查询（`tvm tailscale exit-node status|on|off`）。启用会确认并持久化双栈系统转发；还须在 Tailscale 网页后台批准，再由其他设备在各自客户端选择本机出口。停用仅撤回通告、保留转发设置；非空 tailnet TCP 白名单限制 FORWARD，因此拒绝启用通用出口。操作步骤与兼容边界见 [Tailscale 出口节点](docs/出口节点.md)。
 
 ## 0 基础快速开始
 
@@ -110,7 +110,7 @@ sudo tvm audit
 
 ### 能用 VPS 做 Tailscale 出口节点吗？
 
-手机、平板和电脑都可以在 Tailscale 中选择同一台 VPS 作为默认互联网出口。TVM 不会自动开启此功能。**建议用独立出口 VPS**：TVM 的非空 `TSM_TAILNET_PORTS` 白名单同时限制 INPUT 和 FORWARD，只允许 SSH 和管理面板端口时，普通网页和 UDP 流量也会被拦截。不要为了出口清空管理白名单。详见 [出口节点配置与撤销](docs/出口节点.md) 和 [Tailscale 官方指南](https://tailscale.com/kb/1103/exit-nodes)。
+手机、平板和电脑都可以在 Tailscale 中选择同一台 VPS 作为默认互联网出口。TVM [11] 可通告本机，但其他设备仍需分别在客户端选择，且须在管理后台批准。**建议用独立出口 VPS**：TVM 的非空 `TSM_TAILNET_PORTS` 白名单同时限制 INPUT 和 FORWARD，只允许 SSH 和管理面板端口时，普通网页和 UDP 流量也会被拦截。不要为了出口清空管理白名单。详见 [出口节点配置与撤销](docs/出口节点.md) 和 [Tailscale 官方指南](https://tailscale.com/kb/1103/exit-nodes)。
 
 ## 架构
 
