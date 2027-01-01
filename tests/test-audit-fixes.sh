@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 export TSM_TEST_MODE=1
 TSM_STATE=$(mktemp -d)
 export TSM_STATE TSM_CONF=$TSM_STATE/none.conf
-trap 'rm -f "$TSM_STATE/bin/tailscale" "$TSM_STATE/bin/sshd" "$TSM_STATE/bin/ss"; rmdir "$TSM_STATE/bin" "$TSM_STATE"' EXIT
+trap 'rm -f "$TSM_STATE/bin/tailscale" "$TSM_STATE/bin/sshd" "$TSM_STATE/bin/ss" "$TSM_STATE/bin/ip"; rmdir "$TSM_STATE/bin" "$TSM_STATE"' EXIT
 # shellcheck source=../scripts/tvm-common.sh
 source scripts/tvm-common.sh
 for module in status audit vhm-link; do tsm_load_lib "$module"; done
@@ -32,7 +32,14 @@ cat >"$TSM_STATE/bin/ss" <<'EOF'
 printf '%s\n' "${FAKE_SS:-Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process}"
 exit "${FAKE_SS_RC:-0}"
 EOF
-chmod +x "$TSM_STATE/bin/tailscale" "$TSM_STATE/bin/sshd" "$TSM_STATE/bin/ss"
+# 接口地址也须使用样本，避免宿主已登录的 tailscale0 改变归属判断。
+cat >"$TSM_STATE/bin/ip" <<'EOF'
+#!/usr/bin/env bash
+[[ $* == '-o addr show dev tailscale0' ]] || exit 1
+printf '3: tailscale0 inet %s/32 scope global tailscale0\n' "${FAKE_IFACE_ADDR:-100.101.102.104}"
+printf '3: tailscale0 inet6 fd7a:115c:a1e0::104/128 scope global\n'
+EOF
+chmod +x "$TSM_STATE/bin/tailscale" "$TSM_STATE/bin/sshd" "$TSM_STATE/bin/ss" "$TSM_STATE/bin/ip"
 export PATH="$TSM_STATE/bin:$PATH"
 export FAKE_RUNSSH=false
 export FAKE_SS='Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
@@ -44,6 +51,8 @@ facts=$(tsm_tailscale_facts)
 check "上游省略 KeyExpiry 归一化为已关闭" '0001-01-01T00:00:00Z' "$(tsm_fact_get key_expiry <<<"$facts")"
 rc=0; tsm_tailscale_lock_preconditions >/dev/null 2>&1 || rc=$?
 check "上游省略 KeyExpiry 在线节点可以锁网" 0 "$rc"
+rc=0; FAKE_IFACE_ADDR=100.101.102.105 tsm_tailscale_lock_preconditions >/dev/null 2>&1 || rc=$?
+check "接口与自报地址不一致仍拒绝锁网" 1 "$rc"
 rc=0; tsm_tailscale_report >/dev/null 2>&1 || rc=$?
 check "上游省略 KeyExpiry 在线节点体检健康" 0 "$rc"
 # 显式 null 与省略同义（第二十三轮低危）
