@@ -34,7 +34,7 @@ declare -A min_ok_file=(
   [test-firewall-guard.sh]=1447
   [test-menu-preview.sh]=28
   [test-program-update.sh]=40
-  [test-round25.sh]=48
+  [test-round25.sh]=49
   [test-round26.sh]=84
   [test-round27.sh]=179
   [test-round28.sh]=54
@@ -50,7 +50,7 @@ declare -A min_ok_file=(
   [test-round42.sh]=17
   [test-round43.sh]=43
   [test-round44.sh]=79
-  [test-round45.sh]=108
+  [test-round45.sh]=111
   [test-round46.sh]=143
   [test-round47.sh]=381
   [test-round48.sh]=323
@@ -73,7 +73,7 @@ declare -A seen_file=()
 # 仅 root 无法用 chmod 000 制造不可读文件或子目录。两个样本分别记账。
 max_skip=0
 if ((EUID == 0)); then max_skip=2; fi
-min_ok=9638
+min_ok=9642
 for setting in TVM_MIN_OK TVM_MAX_SKIP; do
   if [[ -n ${!setting:-} && ! ${!setting} =~ ^(0|[1-9][0-9]{0,7})$ ]]; then
     printf '失败：%s 须为 0-99999999 的整数\n' "$setting" >&2

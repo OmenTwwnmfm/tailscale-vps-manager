@@ -109,6 +109,15 @@ cat >"$TSM_STATE/bin/ss" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "${FAKE_SS:-Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process}"
 EOF
+# 回执用例只要求最终审计失败后列出未完成项，不能读取宿主规则集。
+# 测试机真实 iptables/nft 查询可能等待锁或遍历大量规则，使外层
+# 20 秒上限先触发；显式采集失败仍走真实 audit 的 fail-closed 路径。
+for command in iptables ip6tables iptables-save ip6tables-save nft; do
+  cat >"$TSM_STATE/bin/$command" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+done
 chmod +x "$TSM_STATE/bin/"*
 # 第四十七轮 env -i 白名单不传 TSM_STATE，stub 内写死状态路径
 sed -i "s|\$TSM_STATE|$TSM_STATE|g" "$TSM_STATE/bin/"*
@@ -423,6 +432,7 @@ printf 'TSM_SSH_PORT=22\nTSM_TAILNET_PORTS=22 9999\n' >"$TSM_CONF"
 printf 'tailscale=done\nlogin=done\nsshd=done\npanel=done\nwhitelist=done\nlock=done\ncloudflared=done\napp=not-needed\naudit=done\n' \
   >"$TSM_STATE/setup.state"
 tout=$(run $'s\n' setup all); rc=$?
+check "低危 回执审计失败退出码" 1 "$rc"
 if [[ $tout != *'未完成项：audit'* || $tout != *'已确认不需要'* ]]; then
   printf '回执诊断（rc=%s）：%s\n' "$rc" "$tout"
 fi
@@ -432,12 +442,14 @@ has "低危 明说已确认不需要" "$tout" "已确认不需要"
 printf 'tailscale=done\nlogin=done\nsshd=done\npanel=done\nwhitelist=done\nlock=done\ncloudflared=done\n' \
   >"$TSM_STATE/setup.state"
 tout=$(run $'n\ns\n' setup all); rc=$?
+check "低危 可选步确认后审计失败退出码" 1 "$rc"
 has "低危 步提示n落盘not-needed" "$(cat "$TSM_STATE/setup.state")" \
   "app=not-needed"
 hasnt "低危 n不列未完成app" "$tout" "未完成项：app"
 printf 'tailscale=done\nlogin=done\nsshd=done\npanel=done\nwhitelist=done\nlock=done\ncloudflared=done\n' \
   >"$TSM_STATE/setup.state"
 tout=$(run $' \ns\ns\n' setup all); rc=$?
+check "低危 重选后审计失败退出码" 1 "$rc"
 has "低危 空格不等同回车重选" "$tout" "重新选择"
 hasnt "低危 空格未执行app步" "$tout" "公开应用域名"
 reset_base

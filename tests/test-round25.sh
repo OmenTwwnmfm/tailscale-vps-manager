@@ -173,9 +173,18 @@ unset TSM_TAILSCALE0_ADDRS
 # --- dry-run 预检退出码 ---
 export TSM_FW_BACKEND=iptables
 _tsm_lock_preflight_extra() { return 0; }
-rc=0; out_text=$(tsm_lock --dry-run 2>&1) || rc=$?
+# 显式构造管理通道前置失败；测试机可能已登录 Tailscale 且
+# SSH 绑定合规，不能把宿主缺失 Tailscale 当成此样本的前提。
+rc=0; out_text=$(
+  _tsm_lock_status_gate() { printf 'none'; }
+  _tsm_lock_other_backend_gate() { return 0; }
+  _tsm_guard_exec_precheck() { return 0; }
+  tsm_tailscale_lock_preconditions() { return 1; }
+  tsm_lock --dry-run 2>&1
+) || rc=$?
 check "dry-run 前置未过退出码 1" 1 "$rc"
 check_contains "dry-run 明说预检未过" "预检未过" "$out_text"
+check_not_contains "dry-run 前置失败不报全部通过" "预检全部通过" "$out_text"
 # 全 mock 通过时退出码 0
 (
   _tsm_lock_status_gate() { printf 'none'; }
