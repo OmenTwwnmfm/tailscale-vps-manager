@@ -913,7 +913,7 @@ ListenStream=$ip:$sp"
 FreeBind=true"
     unit=ssh.socket
     printf '检测到 ssh.socket 形态（监听由 socket unit 决定），现有端点：%s；改绑保留端口：%s\n' \
-      "$(tsm_strip_ctrl "$socket_out")" "$sock_ports"
+      "$(tsm_strip_ctrl "${socket_out//$'\n'/, }")" "$sock_ports"
   fi
   printf '[警告] 绑错地址将锁死 SSH 管理通道。目标文件：%s\n内容：\n%s\n' \
     "$target" "$content"
@@ -923,12 +923,25 @@ FreeBind=true"
     printf '已取消，未改 sshd 配置。\n' >&2; return 1; }
   tsm_setup_confirm '确认写入上列配置并重载？' || {
     printf '已取消，未改 sshd 配置。\n' >&2; return 1; }
+  # 首次改绑也要在目标目录内原子写入 .bak-tvm.absent，再开始改配置。
+  local dir=${target%/*}
+  if [[ -L $dir || ( -e $dir && ! -d $dir ) ]] ||
+     { ! tsm_test_mode && ! tsm_path_trusted "$dir" target; }; then
+    printf '[错误] SSH 配置目录 %s 非普通目录或路径不可信，拒绝改绑。\n' "$dir" >&2
+    return 1
+  fi
+  if [[ ! -d $dir ]] && ! mkdir -m 0755 -- "$dir"; then
+    printf '[错误] 无法创建 SSH 配置目录 %s，未改绑。\n' "$dir" >&2
+    return 1
+  fi
+  tsm_setup_backup_file "$target" || {
+    printf '[错误] 无法备份 %s 或记录其原先不存在，未改绑。\n' "$target" >&2
+    return 1; }
   TSM_SETUP_SSHD_TRAP_TARGET=$target
   TSM_SETUP_SSHD_TRAP_MODE=$mode
   trap '_tsm_setup_sshd_signal INT' INT
   trap '_tsm_setup_sshd_signal TERM' TERM
   trap '_tsm_setup_sshd_signal HUP' HUP
-  tsm_setup_backup_file "$target" || { trap - INT TERM HUP; return 1; }
   if ! tsm_setup_write_file "$target" "$content"; then
     printf '[错误] 写入 %s 失败。\n' "$target" >&2
     trap - INT TERM HUP

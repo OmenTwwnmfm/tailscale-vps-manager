@@ -14,6 +14,7 @@ export TSM_FW_SNAPSHOT=$TSM_STATE/firewall.snapshot
 export TSM_LOG=$TSM_STATE/manager.log
 export TSM_LOCK=$TSM_STATE/manager.lock
 export TSM_SETUP_POLL_TRIES=5 TSM_SETUP_POLL_INTERVAL=0
+export TSM_TAILSCALE0_ADDRS=100.101.102.103
 mkdir -p "$TSM_STATE/bin" "$TSM_STATE/ts" "$TSM_STATE/cf" \
   "$TSM_STATE/ssh" "$TSM_STATE/cloudflared" "$TSM_STATE/panel" \
   "$TSM_STATE/cfbin" "$TSM_STATE/keyrings" "$TSM_STATE/sources"

@@ -2949,6 +2949,39 @@ bash -c 'exit 3' &
 r13_dead_pid=$!
 rc=0; _tsm_guard_wait_bounded "$r13_dead_pid" 20 || rc=$?
 check "第十三轮低危 wait 有界取退出码" 3 "$rc"
+# /proc 状态读取与进程退出可能同时发生。用真实子进程，
+# 只在子 shell 覆写读取步骤，避免靠调度时机复现。
+rc=0
+(
+  tsm_guard_read() { case $1 in timer_kind) echo test ;; timer_pid) echo "$$" ;; esac; }
+  _tsm_guard_pid_state() { return 1; }
+  _tsm_guard_timer_alive
+) || rc=$?
+check "计时进程仍存在但状态读取失败不报存活" 1 "$rc"
+rc=0
+(
+  _tsm_guard_pid_state() { return 1; }
+  _tsm_guard_wait_bounded "$$" 1
+) || rc=$?
+check "进程可见但状态不可读时等待仍有界" 124 "$rc"
+rc=0
+(
+  sleep 30 &
+  child=$!
+  _tsm_guard_pid_state() { kill "$1" 2>/dev/null || true; return 1; }
+  result=0
+  _tsm_guard_wait_bounded "$child" 10 || result=$?
+  if ((result == 124)); then
+    kill "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+  fi
+  exit "$result"
+) || rc=$?
+check "读取状态时子进程退出仍取回 SIGTERM 退出码" 143 "$rc"
+rc=0
+out_text=$(_tsm_guard_pid_state 0 2>&1) || rc=$?
+check "不存在的进程无状态" 1 "$rc"
+check "读取已消失的进程不泄漏重定向报错" "" "$out_text"
 # 回滚时刻量化披露：lock 输出含 deadline 与精度/退避边界
 tsm_guard_write_state iptables 0 0 unlocked ""
 # 应用后复验夹具（第二十七轮中危 5）

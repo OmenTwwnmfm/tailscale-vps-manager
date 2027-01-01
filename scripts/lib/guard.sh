@@ -6778,25 +6778,33 @@ _tsm_guard_in_systemd_service_cgroup() {
   return 1
 }
 
+# 进程可在检查 /proc 后立即退出；把打开失败也收进条件分支，
+# 避免 set -e 因竞态中断整个 guard。读取失败不冒充退出或存活。
+_tsm_guard_pid_state() { # pid
+  local pid=$1 stat_content stat_rest
+  [[ $pid =~ ^[0-9]+$ ]] && ((10#$pid > 0)) || return 1
+  { stat_content=$(<"/proc/$pid/stat"); } 2>/dev/null || return 1
+  [[ $stat_content == "$pid ("*') '* ]] || return 1
+  stat_rest=${stat_content##*) }
+  [[ $stat_rest =~ ^[A-Za-z][[:space:]][0-9]+[[:space:]] ]] || return 1
+  printf '%s\n' "${stat_rest%% *}"
+}
+
 # 有界 wait（第十三轮低危）：轮询子进程状态最多 tries*0.05s，
 # 已退出/僵尸才 wait 取退出码；超时返回 124 不无界阻塞
 # （调用方可能持单实例锁，wait 住活进程会把 confirm/
 # bootcheck 一并堵死）。进程已不存在但 wait 取不到码时
 # 返回 wait 的 127，调用方按不可知处理。
 _tsm_guard_wait_bounded() { # pid [tries]
-  local pid=$1 tries=${2:-20} i stat_content stat_rest rc=0
+  local pid=$1 tries=${2:-20} i state rc=0
   for ((i = 0; i < tries; i++)); do
     if [[ ! -e /proc/$pid ]]; then
       wait "$pid" 2>/dev/null || rc=$?
       return $rc
     fi
-    if [[ -r /proc/$pid/stat ]]; then
-      stat_content=$(<"/proc/$pid/stat")
-      stat_rest=${stat_content##*) }
-      if [[ ${stat_rest%% *} == Z ]]; then
-        wait "$pid" 2>/dev/null || rc=$?
-        return $rc
-      fi
+    if state=$(_tsm_guard_pid_state "$pid") && [[ $state == Z ]]; then
+      wait "$pid" 2>/dev/null || rc=$?
+      return $rc
     fi
     sleep 0.05
   done
@@ -6841,12 +6849,10 @@ _tsm_guard_start_nohup_timer() { # backend timeout
   # worker 先 sleep timeout（>=1s）再判定，0.2s 后应仍存活；
   # 已死/僵尸/cmdline 不属本工具（PID 复用）都按未武装。
   sleep 0.2
-  local alive=0 cmdline="" stat_content="" stat_rest=""
-  if kill -0 "$pid" 2>/dev/null && [[ -r /proc/$pid/stat ]]; then
-    stat_content=$(<"/proc/$pid/stat")
-    stat_rest=${stat_content##*) }
-    if [[ ${stat_rest%% *} != Z && -r /proc/$pid/cmdline ]]; then
-      cmdline=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)
+  local alive=0 cmdline="" state=""
+  if kill -0 "$pid" 2>/dev/null && state=$(_tsm_guard_pid_state "$pid"); then
+    if [[ $state != Z && -r /proc/$pid/cmdline ]]; then
+      cmdline=$({ tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null) || cmdline=""
       case $cmdline in
         *tvm-manager.sh*_guard-rollback*|*tsm-manager.sh*_guard-rollback*) alive=1 ;;
       esac
@@ -10249,20 +10255,16 @@ _tsm_guard_timer_next_epoch() { # list-timers 行
 # audit 报红不假绿。test kind 只查 pid 存活（假计时器
 # cmdline 形态由测试定义）。
 _tsm_guard_timer_alive() {
-  local kind pid cmdline stat_content stat_rest units
+  local kind pid cmdline state units
   kind=$(tsm_guard_read timer_kind 2>/dev/null || true)
   pid=$(tsm_guard_read timer_pid 2>/dev/null || true)
   case $kind in
     nohup|test)
       [[ $pid =~ ^[0-9]+$ ]] && ((10#$pid > 0)) || return 1
-      [[ -r /proc/$pid/stat && -r /proc/$pid/cmdline ]] ||
-        return 1
-      stat_content=$(<"/proc/$pid/stat")
-      stat_rest=${stat_content##*) }
-      [[ ${stat_rest%% *} != Z ]] || return 1
+      state=$(_tsm_guard_pid_state "$pid") || return 1
+      [[ $state != Z && -r /proc/$pid/cmdline ]] || return 1
       [[ $kind == test ]] && return 0
-      cmdline=$(tr '\0' ' ' <"/proc/$pid/cmdline" \
-        2>/dev/null || true)
+      cmdline=$({ tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null) || return 1
       case $cmdline in
         *tvm-manager.sh*_guard-rollback*|*tsm-manager.sh*_guard-rollback*) return 0 ;;
         *) return 1 ;;

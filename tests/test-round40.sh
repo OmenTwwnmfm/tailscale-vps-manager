@@ -17,8 +17,7 @@ export TSM_SETUP_PANEL_PATHS=$TSM_STATE/no-panel
 export TSM_SETUP_PANEL_CONF_FILES=$TSM_STATE/no-panel.yaml
 export TSM_SETUP_POLL_TRIES=5 TSM_SETUP_POLL_INTERVAL=0
 mkdir -p "$TSM_STATE/bin" "$TSM_STATE/ts" "$TSM_STATE/cf" \
-  "$TSM_STATE/ssh/sshd_config.d" "$TSM_STATE/ssh/ssh.socket.d" \
-  "$TSM_STATE/cloudflared"
+  "$TSM_STATE/ssh" "$TSM_STATE/cloudflared"
 export TSM_TAILSCALE_CMD=$TSM_STATE/bin/tailscale
 export TSM_CLOUDFLARED_CMD=$TSM_STATE/bin/cloudflared
 export TSM_SYSTEMCTL_CMD=$TSM_STATE/bin/systemctl
@@ -325,6 +324,8 @@ check "向导40 logout后未登录" NeedsLogin "$(cat "$TSM_STATE/ts/state")"
 run $'yes\n' tailscale login >/dev/null
 
 # sshd standalone 绑定 + 新会话实测确认
+# 与模拟 tailscaled 的地址一致，避免读到宿主机真实的 tailscale0。
+export TSM_TAILSCALE0_ADDRS=100.101.102.103
 printf 'port 22\n' >"$TSM_STATE/sshd-T.txt"
 tout=$(run $'yes\nyes\nyes\n' setup sshd); rc=$?
 check "向导40 sshd绑定rc0" 0 "$rc"
@@ -346,16 +347,43 @@ printf 'port 22\n' >"$TSM_STATE/sshd-T.txt"
 
 # sshd socket 形态
 mkdir -p "$TSM_STATE/systemd-ssh"
-printf '[Socket]\nListenStream=22\nService=ssh.service\n' \
+printf '[Socket]\nListenStream=22\nListenStream=[::]:22\nService=ssh.service\n' \
   >"$TSM_STATE/systemd-ssh/ssh.socket"
 export TSM_SSH_SOCKET_DIRS=$TSM_STATE/systemd-ssh
 export TSM_TEST_UNIT_STATES='ssh.socket=active'
+socket_dir=$TSM_STATE/ssh/ssh.socket.d
+: >"$TSM_STATE/calls.log"
+tout=$(run $'yes\nno\n' setup sshd); rc=$?
+check "向导40 socket取消返回失败" 1 "$((rc != 0))"
+has "向导40 socket双栈端点分隔" "$tout" '0.0.0.0|22, ::|22'
+check "向导40 socket取消不建目录" 0 "$(test -e "$socket_dir" && echo 1 || echo 0)"
+hasnt "向导40 socket取消不重载" "$(cat "$TSM_STATE/calls.log")" 'daemon-reload'
+
+# 首次改绑时，备份标记和配置所在的目录都尚不存在。
+tout=$(run $'yes\nyes\nno\n' setup sshd); rc=$?
+check "向导40 socket实测失败rc非零" 1 "$((rc != 0))"
+check "向导40 socket首次目录权限" 755 "$(stat -c %a "$socket_dir" 2>/dev/null)"
+check "向导40 socket首次保存缺失标记" 1 \
+  "$(test -f "$TSM_SETUP_SSH_SOCKET_DROPIN.bak-tvm.absent" && echo 1 || echo 0)"
+check "向导40 socket回滚移除新配置" 0 \
+  "$(test -e "$TSM_SETUP_SSH_SOCKET_DROPIN" && echo 1 || echo 0)"
+check "向导40 socket应用与回滚各重启一次" 2 \
+  "$(grep -cFx 'systemctl restart ssh.socket' "$TSM_STATE/calls.log")"
+chmod 700 "$socket_dir"
 tout=$(run $'yes\nyes\nyes\n' setup sshd); rc=$?
 check "向导40 ssh.socket绑定rc0" 0 "$rc"
+check "向导40 socket既有目录权限不变" 700 "$(stat -c %a "$socket_dir")"
 sock=$(cat "$TSM_SETUP_SSH_SOCKET_DROPIN" 2>/dev/null)
 has "向导40 socket清空默认监听" "$sock" "ListenStream="
 has "向导40 socket绑tailnet" "$sock" "ListenStream=100.101.102.103:22"
 has "向导40 socket FreeBind" "$sock" "FreeBind=true"
+mkdir "$TSM_STATE/ssh/other"
+ln -s "$TSM_STATE/ssh/other" "$TSM_STATE/ssh/link"
+: >"$TSM_STATE/calls.log"
+tout=$(TSM_SETUP_SSH_SOCKET_DROPIN=$TSM_STATE/ssh/link/test.conf run $'yes\nyes\nyes\n' setup sshd); rc=$?
+check "向导40 socket拒绝链接目录" 1 "$((rc != 0))"
+check "向导40 socket链接目标未写入备份或配置" '' "$(find "$TSM_STATE/ssh/other" -mindepth 1 -print -quit)"
+hasnt "向导40 socket拒绝链接后不重载" "$(cat "$TSM_STATE/calls.log")" 'daemon-reload'
 unset TSM_SSH_SOCKET_DIRS TSM_TEST_UNIT_STATES
 rm -rf "$TSM_STATE/systemd-ssh" "$TSM_SETUP_SSH_SOCKET_DROPIN"
 
