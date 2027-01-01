@@ -160,7 +160,13 @@ cat >"$TSM_STATE/bin/ss" <<'EOF'
 printf 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n'
 printf 'tcp LISTEN 0 128 %s 0.0.0.0:* users:(("sshd",pid=100,fd=3))\n' "${FAKE_SSHD_ADDR:-100.101.102.104:22}"
 EOF
-chmod +x "$TSM_STATE/bin/tailscale" "$TSM_STATE/bin/sshd" "$TSM_STATE/bin/ss"
+# 同时模拟接口来源，不能让宿主 tailscale0 地址影响双来源校验。
+cat >"$TSM_STATE/bin/ip" <<'EOF'
+#!/usr/bin/env bash
+[[ $* == '-o addr show dev tailscale0' ]] || exit 1
+printf '3: tailscale0 inet %s/32 scope global tailscale0\n' "${FAKE_IFACE_ADDR:-100.101.102.104}"
+EOF
+chmod +x "$TSM_STATE/bin/tailscale" "$TSM_STATE/bin/sshd" "$TSM_STATE/bin/ss" "$TSM_STATE/bin/ip"
 export FAKE_TS_JSON=$TSM_STATE/ts.json
 write_ts_json() { # backend online expiry
   cat >"$FAKE_TS_JSON" <<EOF
@@ -207,7 +213,10 @@ check "M11 前置条件 sshd 仅 loopback 拒绝" 1 "$rc"
 rc=0; PATH="$TSM_STATE/bin:$PATH" FAKE_RUNSSH=true FAKE_SSHD_ADDR=127.0.0.1:22 \
   tsm_tailscale_lock_preconditions >/dev/null 2>&1 || rc=$?
 check "M11 前置条件 Tailscale SSH 放行" 0 "$rc"
-rm -f "$TSM_STATE/bin/ss"
+rc=0; PATH="$TSM_STATE/bin:$PATH" FAKE_IFACE_ADDR=100.101.102.105 \
+  tsm_tailscale_lock_preconditions >/dev/null 2>&1 || rc=$?
+check "M11 前置条件接口与自报地址不一致拒绝" 1 "$rc"
+rm -f "$TSM_STATE/bin/ss" "$TSM_STATE/bin/ip"
 
 # --- 第六轮 M13：flow 式 ingress 解析与部分漏检 ---
 flow_conf=$TSM_STATE/cloudflared-flow.yml
