@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="848" height="1140" viewBox="0 0 848 1140">
+<svg xmlns="http://www.w3.org/2000/svg" width="848" height="1171" viewBox="0 0 848 1171">
 <title>TVM v0.3.3 主菜单示例</title>
 <desc>由真实 tsm_menu_render() 与版本标签自动生成。所有状态均为示例，不代表服务器实测结果。重新生成：python3 tools/generate-menu-preview.py</desc>
-<metadata>menu-source-sha256:85fdd6647368e013c52e4148dc33cc54c127ee63f58c9afbe0100a55c56d65b8</metadata>
+<metadata>menu-source-sha256:45ebeabb4278694fd7fb4118429fe8c0141bac3e4444723efe65b903514fdab9</metadata>
 <rect width="100%" height="100%" fill="#0f171f"/>
 <g font-family="Consolas, Liberation Mono, Noto Sans Mono CJK SC, Microsoft YaHei, monospace" font-size="20">
 <path d="M 33 43 H 814" stroke="#587384"/>
@@ -49,51 +49,53 @@
 <text x="105" y="608" fill="#cdd9e0" textLength="88" lengthAdjust="spacingAndGlyphs">[10] SSH</text>
 <text x="204" y="608" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">绑定</text>
 <text x="259" y="608" fill="#cdd9e0" textLength="77" lengthAdjust="spacingAndGlyphs">tailnet</text>
-<text x="105" y="639" fill="#cdd9e0" textLength="242" lengthAdjust="spacingAndGlyphs">[11] Cloudflare Tunnel</text>
-<text x="358" y="639" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">安装</text>
-<text x="402" y="639" fill="#cdd9e0" textLength="11" lengthAdjust="spacingAndGlyphs">/</text>
-<text x="413" y="639" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">配置</text>
-<text x="105" y="670" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">[12]</text>
-<text x="160" y="670" fill="#cdd9e0" textLength="154" lengthAdjust="spacingAndGlyphs">公开应用接入（</text>
-<text x="314" y="670" fill="#cdd9e0" textLength="77" lengthAdjust="spacingAndGlyphs">ingress</text>
-<text x="391" y="670" fill="#cdd9e0" textLength="22" lengthAdjust="spacingAndGlyphs">）</text>
-<path d="M 33 694 H 814" stroke="#587384"/>
-<text x="61" y="732" fill="#7ed4cb" textLength="22" lengthAdjust="spacingAndGlyphs">03</text>
-<text x="94" y="732" fill="#7ed4cb" textLength="11" lengthAdjust="spacingAndGlyphs">·</text>
-<text x="116" y="732" fill="#7ed4cb" textLength="242" lengthAdjust="spacingAndGlyphs">锁网流程（变更防火墙）</text>
-<text x="105" y="763" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">[13]</text>
-<text x="160" y="763" fill="#cdd9e0" textLength="88" lengthAdjust="spacingAndGlyphs">锁网（仅</text>
-<text x="259" y="763" fill="#cdd9e0" textLength="77" lengthAdjust="spacingAndGlyphs">tailnet</text>
-<text x="347" y="763" fill="#cdd9e0" textLength="198" lengthAdjust="spacingAndGlyphs">入站，带回滚确认）</text>
+<text x="105" y="639" fill="#cdd9e0" textLength="154" lengthAdjust="spacingAndGlyphs">[11] Tailscale</text>
+<text x="270" y="639" fill="#cdd9e0" textLength="88" lengthAdjust="spacingAndGlyphs">出口节点</text>
+<text x="105" y="670" fill="#cdd9e0" textLength="242" lengthAdjust="spacingAndGlyphs">[12] Cloudflare Tunnel</text>
+<text x="358" y="670" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">安装</text>
+<text x="402" y="670" fill="#cdd9e0" textLength="11" lengthAdjust="spacingAndGlyphs">/</text>
+<text x="413" y="670" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">配置</text>
+<text x="105" y="701" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">[13]</text>
+<text x="160" y="701" fill="#cdd9e0" textLength="154" lengthAdjust="spacingAndGlyphs">公开应用接入（</text>
+<text x="314" y="701" fill="#cdd9e0" textLength="77" lengthAdjust="spacingAndGlyphs">ingress</text>
+<text x="391" y="701" fill="#cdd9e0" textLength="22" lengthAdjust="spacingAndGlyphs">）</text>
+<path d="M 33 725 H 814" stroke="#587384"/>
+<text x="61" y="763" fill="#7ed4cb" textLength="22" lengthAdjust="spacingAndGlyphs">03</text>
+<text x="94" y="763" fill="#7ed4cb" textLength="11" lengthAdjust="spacingAndGlyphs">·</text>
+<text x="116" y="763" fill="#7ed4cb" textLength="242" lengthAdjust="spacingAndGlyphs">锁网流程（变更防火墙）</text>
 <text x="105" y="794" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">[14]</text>
-<text x="160" y="794" fill="#cdd9e0" textLength="176" lengthAdjust="spacingAndGlyphs">确认锁网生效（须</text>
-<text x="347" y="794" fill="#cdd9e0" textLength="77" lengthAdjust="spacingAndGlyphs">tailnet</text>
-<text x="435" y="794" fill="#cdd9e0" textLength="88" lengthAdjust="spacingAndGlyphs">新连接）</text>
+<text x="160" y="794" fill="#cdd9e0" textLength="88" lengthAdjust="spacingAndGlyphs">锁网（仅</text>
+<text x="259" y="794" fill="#cdd9e0" textLength="77" lengthAdjust="spacingAndGlyphs">tailnet</text>
+<text x="347" y="794" fill="#cdd9e0" textLength="198" lengthAdjust="spacingAndGlyphs">入站，带回滚确认）</text>
 <text x="105" y="825" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">[15]</text>
-<text x="160" y="825" fill="#cdd9e0" textLength="176" lengthAdjust="spacingAndGlyphs">解锁（恢复快照）</text>
-<path d="M 33 849 H 814" stroke="#587384"/>
-<text x="61" y="887" fill="#7ed4cb" textLength="22" lengthAdjust="spacingAndGlyphs">04</text>
-<text x="94" y="887" fill="#7ed4cb" textLength="11" lengthAdjust="spacingAndGlyphs">·</text>
-<text x="116" y="887" fill="#7ed4cb" textLength="44" lengthAdjust="spacingAndGlyphs">维护</text>
-<text x="105" y="918" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">[07]</text>
-<text x="160" y="918" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">检查</text>
-<text x="215" y="918" fill="#cdd9e0" textLength="11" lengthAdjust="spacingAndGlyphs">/</text>
-<text x="237" y="918" fill="#cdd9e0" textLength="330" lengthAdjust="spacingAndGlyphs">更新程序（签名校验，保留数据）</text>
-<text x="105" y="949" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">[16]</text>
-<text x="160" y="949" fill="#cdd9e0" textLength="88" lengthAdjust="spacingAndGlyphs">修复开机</text>
-<text x="259" y="949" fill="#cdd9e0" textLength="66" lengthAdjust="spacingAndGlyphs">unit /</text>
-<text x="336" y="949" fill="#cdd9e0" textLength="110" lengthAdjust="spacingAndGlyphs">漂移规则（</text>
-<text x="446" y="949" fill="#cdd9e0" textLength="66" lengthAdjust="spacingAndGlyphs">repair</text>
-<text x="512" y="949" fill="#cdd9e0" textLength="22" lengthAdjust="spacingAndGlyphs">）</text>
+<text x="160" y="825" fill="#cdd9e0" textLength="176" lengthAdjust="spacingAndGlyphs">确认锁网生效（须</text>
+<text x="347" y="825" fill="#cdd9e0" textLength="77" lengthAdjust="spacingAndGlyphs">tailnet</text>
+<text x="435" y="825" fill="#cdd9e0" textLength="88" lengthAdjust="spacingAndGlyphs">新连接）</text>
+<text x="105" y="856" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">[16]</text>
+<text x="160" y="856" fill="#cdd9e0" textLength="176" lengthAdjust="spacingAndGlyphs">解锁（恢复快照）</text>
+<path d="M 33 880 H 814" stroke="#587384"/>
+<text x="61" y="918" fill="#7ed4cb" textLength="22" lengthAdjust="spacingAndGlyphs">04</text>
+<text x="94" y="918" fill="#7ed4cb" textLength="11" lengthAdjust="spacingAndGlyphs">·</text>
+<text x="116" y="918" fill="#7ed4cb" textLength="44" lengthAdjust="spacingAndGlyphs">维护</text>
+<text x="105" y="949" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">[07]</text>
+<text x="160" y="949" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">检查</text>
+<text x="215" y="949" fill="#cdd9e0" textLength="11" lengthAdjust="spacingAndGlyphs">/</text>
+<text x="237" y="949" fill="#cdd9e0" textLength="330" lengthAdjust="spacingAndGlyphs">更新程序（签名校验，保留数据）</text>
 <text x="105" y="980" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">[17]</text>
-<text x="160" y="980" fill="#cdd9e0" textLength="88" lengthAdjust="spacingAndGlyphs">卸载（先</text>
-<text x="259" y="980" fill="#cdd9e0" textLength="66" lengthAdjust="spacingAndGlyphs">unlock</text>
-<text x="325" y="980" fill="#cdd9e0" textLength="22" lengthAdjust="spacingAndGlyphs">）</text>
-<path d="M 33 1004 H 814" stroke="#587384"/>
-<text x="61" y="1042" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">[00]</text>
-<text x="116" y="1042" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">退出</text>
-<path d="M 33 1066 H 814" stroke="#587384"/>
-<path d="M 33 43 V 1066 M 814 43 V 1066" stroke="#587384"/>
-<text x="28" y="1118" fill="#8da6b5" font-size="15">示例状态 · 从真实菜单自动生成 · 不读取服务器配置</text>
+<text x="160" y="980" fill="#cdd9e0" textLength="88" lengthAdjust="spacingAndGlyphs">修复开机</text>
+<text x="259" y="980" fill="#cdd9e0" textLength="66" lengthAdjust="spacingAndGlyphs">unit /</text>
+<text x="336" y="980" fill="#cdd9e0" textLength="110" lengthAdjust="spacingAndGlyphs">漂移规则（</text>
+<text x="446" y="980" fill="#cdd9e0" textLength="66" lengthAdjust="spacingAndGlyphs">repair</text>
+<text x="512" y="980" fill="#cdd9e0" textLength="22" lengthAdjust="spacingAndGlyphs">）</text>
+<text x="105" y="1011" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">[18]</text>
+<text x="160" y="1011" fill="#cdd9e0" textLength="88" lengthAdjust="spacingAndGlyphs">卸载（先</text>
+<text x="259" y="1011" fill="#cdd9e0" textLength="66" lengthAdjust="spacingAndGlyphs">unlock</text>
+<text x="325" y="1011" fill="#cdd9e0" textLength="22" lengthAdjust="spacingAndGlyphs">）</text>
+<path d="M 33 1035 H 814" stroke="#587384"/>
+<text x="61" y="1073" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">[00]</text>
+<text x="116" y="1073" fill="#cdd9e0" textLength="44" lengthAdjust="spacingAndGlyphs">退出</text>
+<path d="M 33 1097 H 814" stroke="#587384"/>
+<path d="M 33 43 V 1097 M 814 43 V 1097" stroke="#587384"/>
+<text x="28" y="1149" fill="#8da6b5" font-size="15">示例状态 · 从真实菜单自动生成 · 不读取服务器配置</text>
 </g>
 </svg>

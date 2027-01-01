@@ -423,6 +423,9 @@ printf 'TSM_SSH_PORT=22\nTSM_TAILNET_PORTS=22 9999\n' >"$TSM_CONF"
 printf 'tailscale=done\nlogin=done\nsshd=done\npanel=done\nwhitelist=done\nlock=done\ncloudflared=done\napp=not-needed\naudit=done\n' \
   >"$TSM_STATE/setup.state"
 tout=$(run $'s\n' setup all); rc=$?
+if [[ $tout != *'未完成项：audit'* || $tout != *'已确认不需要'* ]]; then
+  printf '回执诊断（rc=%s）：%s\n' "$rc" "$tout"
+fi
 has "低危 回执未完成只列audit" "$tout" "未完成项：audit"
 hasnt "低危 not-needed不列未完成" "$tout" "未完成项：app"
 has "低危 明说已确认不需要" "$tout" "已确认不需要"

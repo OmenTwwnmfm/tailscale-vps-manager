@@ -28,8 +28,9 @@ declare -A min_ok_file=(
   [test-audit-parse.sh]=646
   [test-check-runner.sh]=16
   [test-cli-naming.sh]=19
-  [test-cli-smoke.sh]=52
+  [test-cli-smoke.sh]=56
   [test-config-parse.sh]=1081
+  [test-exit-node.sh]=30
   [test-firewall-guard.sh]=1447
   [test-menu-preview.sh]=28
   [test-program-update.sh]=40
@@ -65,14 +66,14 @@ declare -A min_ok_file=(
   [test-round58.sh]=269
   [test-round59.sh]=225
   [test-round60.sh]=96
-  [test-trust-gating.sh]=23
+  [test-trust-gating.sh]=27
   [test-whitelist.sh]=610
 )
 declare -A seen_file=()
 # 仅 root 无法用 chmod 000 制造不可读文件或子目录。两个样本分别记账。
 max_skip=0
 if ((EUID == 0)); then max_skip=2; fi
-min_ok=9600
+min_ok=9638
 for setting in TVM_MIN_OK TVM_MAX_SKIP; do
   if [[ -n ${!setting:-} && ! ${!setting} =~ ^(0|[1-9][0-9]{0,7})$ ]]; then
     printf '失败：%s 须为 0-99999999 的整数\n' "$setting" >&2
@@ -291,8 +292,8 @@ for base in "${!min_ok_file[@]}"; do
     fail=$((fail + 1)); failed+=("$base-missing")
   fi
 done
-if [[ $suite == full ]] && ((file_count < 43)); then
-  echo "失败：测试文件数 $file_count < 43（疑似删文件），判失败"
+if [[ $suite == full ]] && ((file_count < 44)); then
+  echo "失败：测试文件数 $file_count < 44（疑似删文件），判失败"
   fail=$((fail + 1)); failed+=("file-count-floor")
 fi
 if ((total_ok < min_ok)); then

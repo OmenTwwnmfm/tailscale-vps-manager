@@ -187,15 +187,15 @@ run() { # stdin文本 参数...
   printf '%s' "$input" | bash scripts/tvm-manager.sh "$@" 2>&1
 }
 
-# 菜单形态（第四十三轮重组）：02 配置向导 [08]-[12]，
-# 03 锁网 [13]-[15]，04 维护 [16]-[17]
+# 菜单形态（第四十三轮重组）：02 配置向导 [08]-[13]，
+# 03 锁网 [14]-[16]，04 维护 [17]-[18]
 rm -f "$TSM_GUARD_STATE"
 tout=$(run $'00\n')
 has "向导40 菜单09" "$tout" "[09] Tailscale 安装/登录/配置"
 has "向导40 菜单08" "$tout" "[08] 一键完整配置"
-has "向导40 菜单13锁网" "$tout" "[13] 锁网"
-has "向导40 菜单16repair" "$tout" "[16] 修复开机 unit"
-has "向导40 菜单17卸载" "$tout" "[17] 卸载"
+has "向导40 菜单13锁网" "$tout" "[14] 锁网"
+has "向导40 菜单16repair" "$tout" "[17] 修复开机 unit"
+has "向导40 菜单17卸载" "$tout" "[18] 卸载"
 tout=$(bash scripts/tvm-manager.sh help 2>&1)
 has "向导40 help tailscale install" "$tout" "tailscale install"
 has "向导40 help setup" "$tout" "setup"

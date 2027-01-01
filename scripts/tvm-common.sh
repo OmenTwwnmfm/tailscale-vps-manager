@@ -1017,6 +1017,7 @@ _tsm_cmd_override_var() { # 命令名 -> 覆盖变量名
     dnf) printf 'TSM_DNF_CMD' ;;
     curl) printf 'TSM_CURL_CMD' ;;
     sshd) printf 'TSM_SSHD_CMD' ;;
+    sysctl) printf 'TSM_SYSCTL_CMD' ;;
     *) return 1 ;;
   esac
 }

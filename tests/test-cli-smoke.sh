@@ -37,6 +37,14 @@ esac
 rc=0; bash scripts/tvm-manager.sh bogus-cmd >/dev/null 2>&1 || rc=$?
 check "未知命令退出码" 64 "$rc"
 
+for args in 'exit-node bogus' 'exit-node status extra' 'exit-node on extra' 'exit-node off extra'; do
+  rc=0
+  # 固定样本有意拆为参数，确认入口在执行变更前拒绝额外参数。
+  # shellcheck disable=SC2086
+  bash scripts/tvm-manager.sh tailscale $args >/dev/null 2>&1 || rc=$?
+  check "出口通告非法参数拒绝 $args" 64 "$rc"
+done
+
 out=$(bash scripts/tvm-manager.sh lock --dry-run 2>&1 || true)
 case $out in
   *"INPUT DROP"*) echo "ok - lock dry-run" ;;

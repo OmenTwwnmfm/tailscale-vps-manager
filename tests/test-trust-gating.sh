@@ -33,6 +33,17 @@ TSM_TEST_MODE=1 TSM_STATE="$state" TSM_GUARD_TIMER_CMD=/bin/true \
   bash -c 'source scripts/tvm-common.sh; unset TSM_TEST_MODE; tsm_validate_environment' 2>/dev/null || rc=$?
 check "生产模式拒绝 TSM_GUARD_TIMER_CMD" 1 "$rc"
 
+for hook in TSM_SYSCTL_CMD TSM_SETUP_EXIT_SYSCTL; do
+  rc=0
+  env TSM_TEST_MODE=1 TSM_STATE="$state" "$hook=/bin/true" \
+    bash -c 'source scripts/tvm-common.sh; unset TSM_TEST_MODE; tsm_validate_environment' 2>/dev/null || rc=$?
+  check "生产模式拒绝 $hook" 1 "$rc"
+  rc=0
+  env TSM_TEST_MODE=1 TSM_STATE="$state" "$hook=/bin/true" \
+    bash -c 'source scripts/tvm-common.sh; tsm_validate_environment' || rc=$?
+  check "测试模式放行 $hook" 0 "$rc"
+done
+
 # 有效测试模式下注入钩子放行
 rc=0
 TSM_TEST_MODE=1 TSM_STATE="$state" TSM_FW_EXEC=/bin/true \

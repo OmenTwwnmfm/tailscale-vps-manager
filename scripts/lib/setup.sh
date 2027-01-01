@@ -714,6 +714,142 @@ tsm_ts_wizard() {
   done
 }
 
+# --- 本机通告为出口节点（不替客户端选择出口） ---
+
+# 只认 prefs 中两条默认路由；子网路由由 tailscale set 保留。
+tsm_ts_exit_advertised() {
+  local json
+  json=$(tsm_timeout 10 tsm_cmd tailscale debug prefs 2>/dev/null) || return 1
+  printf '%s' "$json" | tsm_python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    routes = d["AdvertiseRoutes"]
+    if routes is None: routes = []
+    if not isinstance(routes, list) or any(not isinstance(x, str) for x in routes):
+        raise ValueError()
+    v4, v6 = "0.0.0.0/0" in routes, "::/0" in routes
+    print("on" if v4 and v6 else "partial" if v4 or v6 else "off")
+except Exception:
+    raise SystemExit(1)
+'
+}
+
+tsm_ts_exit_guidance() {
+  printf '下一步：在 https://login.tailscale.com/admin/machines 找到本机，Edit route settings -> Use as exit node（配置 autoApprovers 时可能自动批准）。\n'
+  printf '其他设备须在各自 Tailscale 客户端选择本机为出口；Linux：sudo tailscale set --exit-node=<本机的 Tailscale IP>。\n'
+  printf '通告回读不代表后台已批准或客户端互联网访问已验证；ACL/grants、其他防火墙和 NAT 仍可能影响转发。\n'
+}
+
+tsm_ts_exit_status() {
+  local advertised v4 v6 ports rc=0
+  printf '== Tailscale 出口节点（本机通告）==\n'
+  advertised=$(tsm_ts_exit_advertised) || advertised=unknown
+  case $advertised in
+    on) printf '出口通告：已启用（IPv4/IPv6 默认路由 prefs 回读一致）。\n' ;;
+    off) printf '出口通告：已停用。\n' ;;
+    partial) printf '[注意] 仅通告一种地址族的默认路由，请核查现有设置。\n'; rc=1 ;;
+    *) printf '[无法判定] 无法读取出口通告设置。\n'; rc=1 ;;
+  esac
+  v4=$(tsm_cmd sysctl -n net.ipv4.ip_forward 2>/dev/null) || v4=unknown
+  v6=$(tsm_cmd sysctl -n net.ipv6.conf.all.forwarding 2>/dev/null) || v6=unknown
+  printf '系统转发：IPv4=%s IPv6=%s（启用出口须均为 1）。\n' "$v4" "$v6"
+  if [[ $advertised == on && ( $v4 != 1 || $v6 != 1 ) ]]; then rc=1; fi
+  ports=$(tsm_tailnet_ports_effective) || return 1
+  if [[ -n $ports ]]; then
+    printf '[注意] tailnet TCP 端口白名单也限制 FORWARD，不能作为通用互联网出口；启用前须重新规划锁网白名单。\n'
+    [[ $advertised != on ]] || rc=1
+  fi
+  tsm_ts_exit_guidance
+  return "$rc"
+}
+
+tsm_ts_exit_preflight() { # on|off
+  local action=$1 status ports
+  status=$(tsm_guard_status 2>/dev/null) || status=unknown
+  case $status in
+    none|unlocked|rolled-back|confirmed) ;;
+    *) printf '[错误] 锁网状态 %s，暂不变更出口通告；先完成确认或恢复。\n' "$status" >&2; return 1 ;;
+  esac
+  if [[ $action == on ]]; then
+    tsm_ts_verify_online || return 1
+    ports=$(tsm_tailnet_ports_effective) || return 1
+    if [[ -n $ports ]]; then
+      printf '[错误] tailnet TCP 端口白名单限制 FORWARD，拒绝启用通用出口。请先规划白名单；已锁网须经安全的 unlock/lock 流程应用更改。\n' >&2
+      return 1
+    fi
+  fi
+}
+
+# 独立子 shell 确保失败/返回时释放操作锁，等待确认期间不占锁。
+tsm_ts_exit_change() ( # on|off
+  local action=${1:-} bool current path content v4 v6
+  case $action in on) bool=true ;; off) bool=false ;; *) return 64 ;; esac
+  tsm_require_root || return 1
+  tsm_ts_exit_preflight "$action" || return 1
+  printf '将执行：tailscale set --advertise-exit-node=%s\n' "$bool"
+  if [[ $action == on ]]; then
+    printf '同时启用并持久化 IPv4/IPv6 系统转发：/etc/sysctl.d/99-tvm-exit-node.conf。保留现有子网路由和其他 Tailscale 选项。\n'
+    printf '系统转发也影响其他接口，实际通行仍由防火墙控制；本操作不改防火墙。停用通告或后续失败时保留转发配置，避免影响 Docker/其他路由。\n'
+  else
+    printf '仅撤回本机出口通告，客户端须改选出口或停止使用；保留系统转发及其配置，避免影响其他服务。\n'
+  fi
+  tsm_setup_confirm "确认将本机出口通告设置为 $action？" || { printf '已取消，未修改。\n'; return 1; }
+  tsm_lock_acquire || return $?
+  trap 'tsm_lock_release' EXIT
+  tsm_ts_exit_preflight "$action" || return 1
+  current=$(tsm_ts_exit_advertised) || { printf '[错误] prefs 无法读取，未修改。\n' >&2; return 1; }
+  [[ $current != partial ]] || { printf '[错误] 现有默认路由仅一种地址族，拒绝覆盖，请先人工核查。\n' >&2; return 1; }
+  if [[ $action == on ]]; then
+    path=$(tsm_setup_path TSM_SETUP_EXIT_SYSCTL /etc/sysctl.d/99-tvm-exit-node.conf)
+    content=$'# tailscale-vps-manager: exit node forwarding\nnet.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding = 1'
+    if [[ -L $path || -L ${path%/*} ]] ||
+       { ! tsm_test_mode && ! tsm_path_trusted "$path" target; }; then
+      printf '[错误] 转发配置路径不可信，拒绝写入。\n' >&2; return 1
+    fi
+    if [[ -e $path ]] && { [[ ! -f $path ]] || [[ $(cat "$path") != "$content" ]]; }; then
+      printf '[错误] %s 已有其他内容，拒绝覆盖，请人工核查。\n' "$path" >&2; return 1
+    fi
+    # 先确认内核支持两个键，避免缺失 IPv6 时写入无效持久配置。
+    v4=$(tsm_cmd sysctl -n net.ipv4.ip_forward) || return 1
+    v6=$(tsm_cmd sysctl -n net.ipv6.conf.all.forwarding) || return 1
+    [[ $v4 =~ ^[01]$ && $v6 =~ ^[01]$ ]] || { printf '[错误] 系统转发键无法确认。\n' >&2; return 1; }
+    tsm_setup_write_file "$path" "$content" || return 1
+    if ! tsm_cmd sysctl -w net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1; then
+      printf '[错误] 系统转发设置失败，可能部分生效；保留转发配置 %s，未继续通告。\n' "$path" >&2; return 1
+    fi
+    v4=$(tsm_cmd sysctl -n net.ipv4.ip_forward) || v4=unknown
+    v6=$(tsm_cmd sysctl -n net.ipv6.conf.all.forwarding) || v6=unknown
+    if [[ $v4 != 1 || $v6 != 1 ]]; then
+      printf '[错误] 转发回读未均为 1，保留转发配置，未继续通告。\n' >&2; return 1
+    fi
+  fi
+  if ! tsm_timeout 30 tsm_cmd tailscale set --advertise-exit-node="$bool"; then
+    printf '[错误] 出口通告命令失败，可能部分生效，请重新查询状态；转发配置保留。\n' >&2; return 1
+  fi
+  current=$(tsm_ts_exit_advertised) || current=unknown
+  if [[ $current != "$action" ]]; then
+    printf '[错误] 出口通告回读不一致（期望 %s，实际 %s），不报成功；转发配置保留，请核查状态。\n' "$action" "$current" >&2; return 1
+  fi
+  printf '本机出口通告已设置为 %s（prefs 回读确认）。\n' "$action"
+  [[ $action != on ]] || tsm_ts_exit_guidance
+)
+
+tsm_ts_exit_wizard() {
+  while :; do
+    tsm_ts_exit_status || true
+    printf '  [1] 将本机通告为出口节点\n  [2] 停用本机出口通告\n  [3] 刷新状态\n  [0] 返回\n'
+    tsm_setup_ask '请选择：' || return 0
+    case $TSM_SETUP_ANSWER in
+      1) tsm_ts_exit_change on || true ;;
+      2) tsm_ts_exit_change off || true ;;
+      3) ;;
+      0) return 0 ;;
+      *) printf '[提示] 请输入 1/2/3，0 返回。\n' ;;
+    esac
+  done
+}
+
 # --- sshd / 1Panel 绑定 ---
 
 # 原子写配置文件（拒符号链接目标/父目录），644。
