@@ -10,6 +10,7 @@ export TSM_TEST_MODE=1
 TSM_STATE=$(mktemp -d)
 export TSM_STATE
 export TSM_CONF=$TSM_STATE/tvm.conf
+export TSM_TAILSCALE0_ADDRS='100.101.102.103'
 export TSM_GUARD_STATE=$TSM_STATE/guard.state
 export TSM_FW_SNAPSHOT=$TSM_STATE/firewall.snapshot
 export TSM_LOG=$TSM_STATE/manager.log

@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 export TSM_TEST_MODE=1
 TSM_STATE=$(mktemp -d)
 export TSM_STATE TSM_CONF=$TSM_STATE/none.conf
+export TSM_TAILSCALE0_ADDRS='100.101.102.104 fd7a:115c:a1e0::104'
 trap 'rm -f "$TSM_STATE/bin/tailscale" "$TSM_STATE/bin/sshd" "$TSM_STATE/bin/ss"; rmdir "$TSM_STATE/bin" "$TSM_STATE"' EXIT
 # shellcheck source=../scripts/tvm-common.sh
 source scripts/tvm-common.sh

@@ -630,7 +630,7 @@ tsm_menu_status() {
       now=$(date +%s)
       if [[ $deadline =~ ^[0-9]+$ ]] && ((deadline > now)); then
         remain=$((deadline - now))
-        printf '状态：锁网待确认 · 剩余 %d:%02d:%02d 自动回滚 · 选 [15] 确认\n' \
+        printf '状态：锁网待确认 · 剩余 %d:%02d:%02d 自动回滚 · 选 [14] 确认\n' \
           $((remain / 3600)) $(((remain % 3600) / 60)) $((remain % 60))
       else
         printf '状态：锁网待确认 · 确认窗口已过期，等待回滚（菜单不自行回滚）\n'
@@ -640,7 +640,7 @@ tsm_menu_status() {
       tsm_guard_backend_valid "$backend" || backend=未知后端
       printf '状态：已锁定（confirmed）· 后端 %s · 公网入站仅 tailnet\n' "$backend" ;;
     rollback-failed)
-      printf '状态：回滚失败 · 请选 [02] 审计核查后 [16] 解锁或经救援控制台处理\n' ;;
+      printf '状态：回滚失败 · 请选 [02] 审计核查后 [15] 解锁或经救援控制台处理\n' ;;
     *)
       printf '状态：无法判定（guard 状态未知/损坏）· 请选 [02] 审计\n' ;;
   esac
@@ -673,9 +673,9 @@ row("Powered by OmenTwwnmfm","center")
 row(); row(status,"center"); sep()
 sections=[
  ("01 · 查看（只读）",[("[01]","综合状态体检"),("[02]","公网监听审计"),("[03]","Tailscale 状态"),("[04]","Cloudflare Tunnel 状态"),("[05]","WebDAV 状态 / 部署计划"),("[06]","vhm 联动校验（只读）")]),
- ("02 · 完整配置向导",[("[08]","一键完整配置（绑管理面→锁网→Tunnel→审计）"),("[09]","Tailscale 安装/登录/配置"),("[10]","SSH 绑定 tailnet"),("[11]","1Panel 绑定 tailnet"),("[12]","Cloudflare Tunnel 安装/配置"),("[13]","公开应用接入（ingress）")]),
- ("03 · 锁网流程（变更防火墙）",[("[14]","锁网（仅 tailnet 入站，带回滚确认）"),("[15]","确认锁网生效（须 tailnet 新连接）"),("[16]","解锁（恢复快照）")]),
- ("04 · 维护",[("[07]","检查 / 更新程序（签名校验，保留数据）"),("[17]","修复开机 unit / 漂移规则（repair）"),("[18]","卸载（先 unlock）")]),
+ ("02 · 完整配置向导",[("[08]","一键完整配置（绑管理面→锁网→Tunnel→审计）"),("[09]","Tailscale 安装/登录/配置"),("[10]","SSH 绑定 tailnet"),("[11]","Cloudflare Tunnel 安装/配置"),("[12]","公开应用接入（ingress）")]),
+ ("03 · 锁网流程（变更防火墙）",[("[13]","锁网（仅 tailnet 入站，带回滚确认）"),("[14]","确认锁网生效（须 tailnet 新连接）"),("[15]","解锁（恢复快照）")]),
+ ("04 · 维护",[("[07]","检查 / 更新程序（签名校验，保留数据）"),("[16]","修复开机 unit / 漂移规则（repair）"),("[17]","卸载（先 unlock）")]),
 ]
 for title,items in sections:
     row(title)
@@ -690,8 +690,8 @@ PYMENU
     printf '[01] 综合状态体检  [02] 公网监听审计  [03] Tailscale 状态\n'
     printf '[04] Tunnel 状态  [05] WebDAV  [06] vhm 联动  [07] 检查 / 更新程序\n'
     printf '[08] 一键完整配置  [09] Tailscale 安装/登录/配置  [10] SSH 绑定\n'
-    printf '[11] 1Panel 绑定  [12] Tunnel 安装/配置  [13] 公开应用接入\n'
-    printf '[14] 锁网  [15] 确认锁网  [16] 解锁  [17] repair  [18] 卸载  [00] 退出\n'
+    printf '[11] Tunnel 安装/配置  [12] 公开应用接入\n'
+    printf '[13] 锁网  [14] 确认锁网  [15] 解锁  [16] repair  [17] 卸载  [00] 退出\n'
   fi
 }
 
@@ -723,16 +723,15 @@ tsm_menu() {
       8|08) last_rc=0; tsm_setup_all || last_rc=$? ;;
       9|09) last_rc=0; tsm_ts_wizard || last_rc=$? ;;
       10) last_rc=0; tsm_setup_sshd || last_rc=$? ;;
-      11) last_rc=0; tsm_setup_panel || last_rc=$? ;;
-      12) last_rc=0; tsm_cf_wizard || last_rc=$? ;;
-      13) last_rc=0; tsm_cf_app_prompt || last_rc=$? ;;
-      14) last_rc=0; tsm_lock || last_rc=$? ;;
-      15) last_rc=0; tsm_confirm || last_rc=$? ;;
-      16) last_rc=0; tsm_unlock || last_rc=$? ;;
-      17) last_rc=0; tsm_repair || last_rc=$? ;;
-      18) last_rc=0; tsm_uninstall || last_rc=$? ;;
+      11) last_rc=0; tsm_cf_wizard || last_rc=$? ;;
+      12) last_rc=0; tsm_cf_app_prompt || last_rc=$? ;;
+      13) last_rc=0; tsm_lock || last_rc=$? ;;
+      14) last_rc=0; tsm_confirm || last_rc=$? ;;
+      15) last_rc=0; tsm_unlock || last_rc=$? ;;
+      16) last_rc=0; tsm_repair || last_rc=$? ;;
+      17) last_rc=0; tsm_uninstall || last_rc=$? ;;
       '') printf '[提示] 还在主菜单：输入编号选择功能，输入 0 退出。\n' ;;
-      *) last_rc=64; printf '[警告] 无效选择：%s（请输入 01-18，输入 0 退出；还在主菜单，可重新输入）\n' "$(tsm_strip_ctrl "$choice")" ;;
+      *) last_rc=64; printf '[警告] 无效选择：%s（请输入 01-17，输入 0 退出；还在主菜单，可重新输入）\n' "$(tsm_strip_ctrl "$choice")" ;;
     esac
     # 每轮迭代后确保单实例锁已释放：菜单进程不永久持锁，
     # 新连接 confirm 不被菜单挡住（审计 H2）。

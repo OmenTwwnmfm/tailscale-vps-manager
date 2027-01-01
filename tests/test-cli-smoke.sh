@@ -9,6 +9,7 @@ TSM_STATE=$test_root/state
 mkdir -m 700 "$TSM_STATE"
 export TSM_STATE
 export TSM_CONF=$TSM_STATE/none.conf
+export TSM_TRUST_FILE=$TSM_STATE/no-allowed-signers
 export TSM_GUARD_STATE=$TSM_STATE/guard.state
 export TSM_FW_SNAPSHOT=$TSM_STATE/firewall.snapshot
 export TSM_LOG=$TSM_STATE/manager.log

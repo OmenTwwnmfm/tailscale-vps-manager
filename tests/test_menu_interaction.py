@@ -37,6 +37,13 @@ python3() { "$TVM_TEST_PYTHON" "$@"; }
 tsm_python3() { python3 "$@"; }
 tsm_strip_ctrl() { printf '%s' "$1"; }
 tsm_status_all() { printf 'ACTION-RESULT\\n'; TSM_LOCK_DEPTH=2; return 2; }
+tsm_cf_wizard() { printf 'ACTION-TUNNEL\\n'; }
+tsm_cf_app_prompt() { printf 'ACTION-APP\\n'; }
+tsm_lock() { printf 'ACTION-LOCK\\n'; }
+tsm_confirm() { printf 'ACTION-CONFIRM\\n'; }
+tsm_unlock() { printf 'ACTION-UNLOCK\\n'; }
+tsm_repair() { printf 'ACTION-REPAIR\\n'; }
+tsm_uninstall() { printf 'ACTION-UNINSTALL\\n'; }
 tsm_lock_release() { TSM_LOCK_DEPTH=$((TSM_LOCK_DEPTH - 1)); printf 'LOCK-RELEASED\\n'; }
 """ + MENU_SOURCE + "\ntsm_menu\n"
 
@@ -77,6 +84,20 @@ class MenuPipeTests(unittest.TestCase):
         result = run_menu("01\n")
         self.assertEqual(result.returncode, 2, result.stderr)
 
+    def test_renumbered_actions_dispatch_correctly(self):
+        for choice, action in enumerate(("TUNNEL", "APP", "LOCK", "CONFIRM",
+                                        "UNLOCK", "REPAIR", "UNINSTALL"), 11):
+            with self.subTest(choice=choice):
+                result = run_menu(f"{choice}\n0\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(re.findall(r"ACTION-([A-Z]+)", result.stdout), [action])
+
+    def test_removed_last_number_is_invalid(self):
+        result = run_menu("18\n0\n")
+        self.assertEqual(result.returncode, 64, result.stderr)
+        self.assertIn("01-17", result.stdout)
+        self.assertNotIn("ACTION-", result.stdout)
+
     def test_all_guard_states_have_no_next_step_arrow(self):
         for status in ("none", "unlocked", "rolled-back", "pending", "confirmed",
                        "rollback-failed", "garbage"):
@@ -87,7 +108,7 @@ class MenuPipeTests(unittest.TestCase):
                 self.assertEqual(result.stdout.count("状态："), 1)
                 if status == "pending":
                     self.assertIn("自动回滚", result.stdout)
-                    self.assertIn("选 [15] 确认", result.stdout)
+                    self.assertIn("选 [14] 确认", result.stdout)
                 if status == "garbage":
                     self.assertIn("无法判定", result.stdout)
 

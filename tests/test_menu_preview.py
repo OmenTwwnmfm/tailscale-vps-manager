@@ -14,8 +14,10 @@ VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 class MenuPreviewTests(unittest.TestCase):
     def test_real_menu_contains_all_actions(self):
         menu = "\n".join(GENERATOR["menu_lines"](SOURCE, COMMON_SOURCE, VERSION))
-        for action in range(19):
+        for action in range(18):
             self.assertIn(f"[{action:02d}] ", menu)
+        self.assertNotIn("[18]", menu)
+        self.assertNotIn("1Panel 绑定", menu)
         self.assertNotIn("下一步", menu)
         self.assertIn(GENERATOR["DEMO_STATUS"][0], menu)
 
